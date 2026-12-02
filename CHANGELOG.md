@@ -1,3 +1,8 @@
+## 0.9.125 - 2026-12-02
+
+- **Collapsible Block Rebuild (Notion / Feishu Style)**: Redesigned `collapsibleBlock` from the ground up into a standard rich-text toggle container. Pressing `Enter` inside the collapsible body now creates normal paragraphs and continues lists/code blocks instead of forcing nested collapsible blocks, while pressing `Enter` twice on a trailing empty paragraph (or `Ctrl+Enter`) cleanly exits back outside the block.
+- **Improved Toggle Ergonomics & Visuals**: Newly inserted collapsible blocks default to open with an initial editable body paragraph and support `>>> ` + space quick creation, selection-to-title wrapping, `Enter` mid-title split or empty-title unwrap, non-destructive `Backspace` unwrap, `ArrowDown` escape past closed blocks, `Ctrl+Shift+Enter` open/close toggle, `取消折叠` / `展开/收起` menu actions (both block `...` and editor context menu), and a borderless minimal disclosure visual style aligned to the chevron guide line.
+
 ## 0.9.124 - 2026-12-02
 
 - **Unified Tab Workflow & Context Menu**: Unified「新记录」/ `Ctrl+N` with「新建标签页」/ `Ctrl+T` so creating a record always opens in a new tab preserving the active document; added a right-click tab context menu（关闭标签页、关闭其他标签页、关闭左侧所有标签页、关闭右侧所有标签页、新建标签页）and middle-click close.

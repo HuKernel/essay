@@ -7,7 +7,10 @@ import { EditorPlaceholder } from "../src/renderer/editor/placeholder";
 import type { JSONContent } from "@tiptap/react";
 
 function createEditor(content: JSONContent) {
-  return new Editor({ extensions: [StarterKit.configure({ trailingNode: false }), ...CollapsibleBlockExtensions, EditorPlaceholder], content });
+  return new Editor({
+    extensions: [StarterKit.configure({ trailingNode: false }), ...CollapsibleBlockExtensions, EditorPlaceholder],
+    content
+  });
 }
 
 function pressKey(editor: Editor, key: string, options: KeyboardEventInit = {}) {
@@ -24,53 +27,167 @@ const block = (title: string, open: boolean, body: JSONContent[] = []): JSONCont
   ]
 });
 
-const para = (text: string): JSONContent => ({ type: "paragraph", content: [{ type: "text", text }] });
+const para = (text?: string): JSONContent =>
+  text ? { type: "paragraph", content: [{ type: "text", text }] } : { type: "paragraph" };
 
-describe("折叠块大纲式键盘交互", () => {
-  it("空标题回车新建同级折叠块", () => {
-    const editor = createEditor({ type: "doc", content: [block("", false)] });
-    editor.commands.setTextSelection(2);
-    expect(pressKey(editor, "Enter")).toBe(true);
+describe("折叠块现代富文本交互", () => {
+  it("空段落插入折叠块默认展开并自带首段正文，光标落在标题", () => {
+    const editor = createEditor({ type: "doc", content: [para()] });
+    editor.commands.setTextSelection(1);
+    expect(editor.commands.insertCollapsibleBlock()).toBe(true);
 
-    const content = editor.getJSON().content!;
-    expect(content).toHaveLength(2);
-    expect(content[1].type).toBe("collapsibleBlock");
-    // 光标落在新块标题内
+    const doc = editor.getJSON().content!;
+    expect(doc).toHaveLength(1);
+    expect(doc[0]).toMatchObject({
+      type: "collapsibleBlock",
+      attrs: { open: true },
+      content: [{ type: "collapsibleTitle" }, { type: "collapsibleBody", content: [{ type: "paragraph" }] }]
+    });
     expect(editor.state.selection.$from.parent.type.name).toBe("collapsibleTitle");
     editor.destroy();
   });
 
-  it("有字标题回车进入内容区，收起自动展开", () => {
-    const editor = createEditor({ type: "doc", content: [block("计划", false)] });
+  it("选中整段文字插入折叠块会转为折叠标题并把光标放到正文", () => {
+    const editor = createEditor({ type: "doc", content: [para("重点摘要")] });
+    editor.commands.setTextSelection({ from: 1, to: 5 });
+    expect(editor.commands.insertCollapsibleBlock()).toBe(true);
+
+    const first = editor.getJSON().content![0];
+    expect(first.attrs?.open).toBe(true);
+    expect(first.content?.[0]).toMatchObject({ type: "collapsibleTitle", content: [{ type: "text", text: "重点摘要" }] });
+    expect(first.content?.[1]).toMatchObject({ type: "collapsibleBody", content: [{ type: "paragraph" }] });
+    expect(editor.state.selection.$from.parent.type.name).toBe("paragraph");
+    editor.destroy();
+  });
+
+  it("在折叠标题内调用插入指令时在块后新建同级折叠块", () => {
+    const editor = createEditor({ type: "doc", content: [block("一", true, [para("正文")])] });
+    editor.commands.setTextSelection(3);
+    expect(editor.commands.insertCollapsibleBlock()).toBe(true);
+
+    const doc = editor.getJSON().content!;
+    expect(doc).toHaveLength(2);
+    expect(doc[1].type).toBe("collapsibleBlock");
+    expect(editor.state.selection.$from.parent.type.name).toBe("collapsibleTitle");
+    editor.destroy();
+  });
+
+  it("空标题回车直接取消折叠退回普通段落（空正文变普通段落，有正文上提）", () => {
+    const emptyEditor = createEditor({ type: "doc", content: [block("", true, [para()])] });
+    emptyEditor.commands.setTextSelection(2);
+    expect(pressKey(emptyEditor, "Enter")).toBe(true);
+    expect(emptyEditor.getJSON().content).toEqual([{ type: "paragraph" }]);
+    emptyEditor.destroy();
+
+    const editor = createEditor({ type: "doc", content: [block("", true, [para("已存正文")])] });
+    editor.commands.setTextSelection(2);
+    expect(pressKey(editor, "Enter")).toBe(true);
+
+    const doc = editor.getJSON().content!;
+    expect(doc).toHaveLength(1);
+    expect(doc[0]).toMatchObject({ type: "paragraph", content: [{ type: "text", text: "已存正文" }] });
+    expect(editor.state.selection.$from.parent.type.name).toBe("paragraph");
+    editor.destroy();
+  });
+
+  it("有字标题末尾回车自动展开并进入内容区（不插多余空行）", () => {
+    const editor = createEditor({ type: "doc", content: [block("计划", false, [para("第一项")])] });
     editor.commands.setTextSelection(4);
     expect(pressKey(editor, "Enter")).toBe(true);
 
     const first = editor.getJSON().content![0];
     expect(first.attrs?.open).toBe(true);
+    expect(first.content![1].content).toHaveLength(1);
+    expect(editor.state.selection.$from.parent.type.name).toBe("paragraph");
+    expect(editor.state.selection.$from.parent.textContent).toBe("第一项");
+    editor.destroy();
+  });
+
+  it("有字标题行中回车将后半段拆入正文首段", () => {
+    const editor = createEditor({ type: "doc", content: [block("甲乙", true, [para()])] });
+    editor.commands.setTextSelection(3);
+    expect(pressKey(editor, "Enter")).toBe(true);
+
+    const first = editor.getJSON().content![0];
+    expect(first.content![0]).toMatchObject({ content: [{ type: "text", text: "甲" }] });
+    expect(first.content![1].content![0]).toMatchObject({ type: "paragraph", content: [{ type: "text", text: "乙" }] });
+    expect(editor.state.selection.$from.parent.textContent).toBe("乙");
+    editor.destroy();
+  });
+
+  it("内容区正常回车新建普通段落，不再生成子折叠块", () => {
+    const editor = createEditor({ type: "doc", content: [block("标题", true, [para("第一行")])] });
+    // 标题(2字) 2..4，body 起点 6，段落在 6..11，末尾位置 10
+    let paraEnd = 0;
+    editor.state.doc.descendants((node, pos) => {
+      if (node.type.name === "paragraph") paraEnd = pos + node.nodeSize - 1;
+    });
+    editor.commands.setTextSelection(paraEnd);
+    expect(pressKey(editor, "Enter")).toBe(true);
+
+    const body = editor.getJSON().content![0].content![1].content!;
+    expect(body).toHaveLength(2);
+    expect(body[0]).toMatchObject({ type: "paragraph", content: [{ type: "text", text: "第一行" }] });
+    expect(body[1]).toEqual({ type: "paragraph" });
+    expect(body.some((item) => item.type === "collapsibleBlock")).toBe(false);
     expect(editor.state.selection.$from.parent.type.name).toBe("paragraph");
     editor.destroy();
   });
 
-  it("内容区行中回车切分文字为下一级折叠块标题", () => {
-    const editor = createEditor({ type: "doc", content: [block("计划", true, [para("甲乙丙")])] });
-    // 标题(计划,2字)内容 2..4，body 内容起点 6，段落内容起点 7；偏移 1 → 8
-    editor.commands.setTextSelection(8);
+  it("内容区非末段或首段行中回车切分段落且不嵌套折叠块", () => {
+    const editor = createEditor({ type: "doc", content: [block("标题", true, [para("甲乙丙")])] });
+    let splitPos = 0;
+    editor.state.doc.descendants((node, pos) => {
+      if (node.type.name === "paragraph") splitPos = pos + 2;
+    });
+    editor.commands.setTextSelection(splitPos);
     expect(pressKey(editor, "Enter")).toBe(true);
 
     const body = editor.getJSON().content![0].content![1].content!;
+    expect(body).toHaveLength(2);
     expect(body[0]).toMatchObject({ type: "paragraph", content: [{ type: "text", text: "甲" }] });
-    const child = body[1];
-    expect(child.type).toBe("collapsibleBlock");
-    expect(child.content![0]).toMatchObject({ content: [{ type: "text", text: "乙丙" }] });
-    expect(editor.state.selection.$from.parent.type.name).toBe("collapsibleTitle");
+    expect(body[1]).toMatchObject({ type: "paragraph", content: [{ type: "text", text: "乙丙" }] });
     editor.destroy();
   });
 
-  it("空标题空内容区退格删除整块", () => {
+  it("内容区末尾空行再次回车自动跳出折叠块到外部段落", () => {
+    const editor = createEditor({ type: "doc", content: [block("标题", true, [para("正文"), para()])] });
+    let lastParaPos = 0;
+    editor.state.doc.descendants((node, pos) => {
+      if (node.type.name === "paragraph" && node.childCount === 0) lastParaPos = pos + 1;
+    });
+    editor.commands.setTextSelection(lastParaPos);
+    expect(pressKey(editor, "Enter")).toBe(true);
+
+    const doc = editor.getJSON().content!;
+    expect(doc).toHaveLength(2);
+    expect(doc[0].content![1].content).toHaveLength(1);
+    expect(doc[1]).toEqual({ type: "paragraph" });
+    expect(editor.state.selection.$from.depth).toBe(1);
+    expect(editor.state.selection.$from.parent.type.name).toBe("paragraph");
+    editor.destroy();
+  });
+
+  it("内容区无序列表内按回车正常续写列表项", () => {
     const editor = createEditor({
       type: "doc",
-      content: [para("前文"), block("", false)]
+      content: [block("清单", true, [{ type: "bulletList", content: [{ type: "listItem", content: [para("第一条")] }] }])]
     });
+    let itemEnd = 0;
+    editor.state.doc.descendants((node, pos) => {
+      if (node.type.name === "paragraph" && node.textContent === "第一条") itemEnd = pos + node.nodeSize - 1;
+    });
+    editor.commands.setTextSelection(itemEnd);
+    expect(pressKey(editor, "Enter")).toBe(true);
+
+    const listItems = editor.getJSON().content![0].content![1].content![0].content!;
+    expect(listItems).toHaveLength(2);
+    expect(listItems[1].type).toBe("listItem");
+    editor.destroy();
+  });
+
+  it("空标题空正文退格删除整块", () => {
+    const editor = createEditor({ type: "doc", content: [para("前文"), block("", true, [para()])] });
     let target = 0;
     editor.state.doc.descendants((node, pos) => {
       if (node.type.name === "collapsibleTitle") target = pos + 1;
@@ -78,45 +195,52 @@ describe("折叠块大纲式键盘交互", () => {
     editor.commands.setTextSelection(target);
     expect(pressKey(editor, "Backspace")).toBe(true);
 
-    const content = editor.getJSON().content!;
-    expect(content).toHaveLength(1);
-    expect(content[0].type).toBe("paragraph");
+    const doc = editor.getJSON().content!;
+    expect(doc).toHaveLength(1);
+    expect(doc[0]).toMatchObject({ type: "paragraph", content: [{ type: "text", text: "前文" }] });
     editor.destroy();
   });
 
-  it("空标题有内容区退格上提子块", () => {
-    const editor = createEditor({ type: "doc", content: [block("", true, [para("内容")])] });
-    editor.commands.setTextSelection(2);
-    expect(pressKey(editor, "Backspace")).toBe(true);
-
-    const content = editor.getJSON().content!;
-    expect(content[0]).toMatchObject({ type: "paragraph", content: [{ type: "text", text: "内容" }] });
-    editor.destroy();
-  });
-
-  it("有字标题行首退格并入前一折叠块", () => {
+  it("有字标题行首退格解除折叠保留正文，不吞并进上一折叠块", () => {
     const editor = createEditor({
       type: "doc",
-      content: [block("甲", true, [para("正文")]), block("乙", false)]
+      content: [block("甲", true, [para("甲正文")]), block("乙", true, [para("乙正文")])]
     });
-    const doc = editor.state.doc;
     let target = 0;
-    doc.descendants((node, pos) => {
+    editor.state.doc.descendants((node, pos) => {
       if (node.type.name === "collapsibleTitle" && node.textContent === "乙") target = pos + 1;
     });
     editor.commands.setTextSelection(target);
     expect(pressKey(editor, "Backspace")).toBe(true);
 
-    const content = editor.getJSON().content!;
-    expect(content).toHaveLength(1);
-    expect(content[0].content![0]).toMatchObject({ content: [{ type: "text", text: "甲乙" }] });
-    // 乙的内容区为空，合并后内容区只有甲原有的一个段落
-    expect(content[0].content![1].content).toHaveLength(1);
+    const doc = editor.getJSON().content!;
+    expect(doc).toHaveLength(3);
+    expect(doc[0].type).toBe("collapsibleBlock");
+    expect(doc[1]).toMatchObject({ type: "paragraph", content: [{ type: "text", text: "乙" }] });
+    expect(doc[2]).toMatchObject({ type: "paragraph", content: [{ type: "text", text: "乙正文" }] });
     editor.destroy();
   });
 
-  it("内容区空首段行首退格删除段落回标题", () => {
-    const editor = createEditor({ type: "doc", content: [block("标题", true, [{ type: "paragraph" }])] });
+  it("unwrapCollapsibleBlock 命令拆解块并保留光标位置", () => {
+    const editor = createEditor({ type: "doc", content: [block("标题", true, [para("内容ABC")])] });
+    let bodyCaret = 0;
+    editor.state.doc.descendants((node, pos) => {
+      if (node.type.name === "paragraph" && node.textContent === "内容ABC") bodyCaret = pos + 3;
+    });
+    editor.commands.setTextSelection(bodyCaret);
+    expect(editor.commands.unwrapCollapsibleBlock()).toBe(true);
+
+    const doc = editor.getJSON().content!;
+    expect(doc).toHaveLength(2);
+    expect(doc[0]).toMatchObject({ type: "paragraph", content: [{ type: "text", text: "标题" }] });
+    expect(doc[1]).toMatchObject({ type: "paragraph", content: [{ type: "text", text: "内容ABC" }] });
+    expect(editor.state.selection.$from.parent.textContent).toBe("内容ABC");
+    expect(editor.state.selection.$from.parentOffset).toBe(2);
+    editor.destroy();
+  });
+
+  it("内容区首段空行退格删除该段回标题", () => {
+    const editor = createEditor({ type: "doc", content: [block("标题", true, [para()])] });
     editor.commands.setTextSelection(7);
     expect(pressKey(editor, "Backspace")).toBe(true);
 
@@ -126,7 +250,7 @@ describe("折叠块大纲式键盘交互", () => {
     editor.destroy();
   });
 
-  it("内容区首段行首退格并回标题", () => {
+  it("内容区首段有字行首退格并回标题", () => {
     const editor = createEditor({ type: "doc", content: [block("标题", true, [para("正文")])] });
     editor.commands.setTextSelection(7);
     expect(pressKey(editor, "Backspace")).toBe(true);
@@ -137,62 +261,63 @@ describe("折叠块大纲式键盘交互", () => {
     editor.destroy();
   });
 
-  it("Ctrl+Enter 逃逸出块", () => {
-    const editor = createEditor({ type: "doc", content: [block("甲", true, [para("乙")]), block("丙", false)] });
-    editor.commands.setTextSelection(9);
-    expect(pressKey(editor, "Enter", { ctrlKey: true })).toBe(true);
+  it("收起状态下标题按向下方向键直接越过折叠块", () => {
+    const editor = createEditor({ type: "doc", content: [block("折叠头", false, [para("隐藏")]), para("下文")] });
+    editor.commands.setTextSelection(5);
+    expect(pressKey(editor, "ArrowDown")).toBe(true);
 
-    const content = editor.getJSON().content!;
-    expect(content[1].type).toBe("paragraph");
+    expect(editor.state.selection.$from.parent.type.name).toBe("paragraph");
+    expect(editor.state.selection.$from.parent.textContent).toBe("下文");
+    editor.destroy();
+  });
+
+  it("Ctrl+Enter 逃逸出块，Ctrl+Shift+Enter 切换展开收起", () => {
+    const editor = createEditor({ type: "doc", content: [block("甲", true, [para("乙")]), block("丙", false)] });
+    let bodyCaret = 0;
+    editor.state.doc.descendants((node, pos) => {
+      if (node.type.name === "paragraph" && node.textContent === "乙") bodyCaret = pos + 1;
+    });
+    editor.commands.setTextSelection(bodyCaret);
+    expect(pressKey(editor, "Enter", { ctrlKey: true, shiftKey: true })).toBe(true);
+    expect(editor.getJSON().content![0].attrs?.open).toBe(false);
+
+    editor.commands.setTextSelection(2);
+    expect(pressKey(editor, "Enter", { ctrlKey: true })).toBe(true);
+    const doc = editor.getJSON().content!;
+    expect(doc[1].type).toBe("paragraph");
     expect(editor.state.selection.$from.parent.type.name).toBe("paragraph");
     editor.destroy();
   });
 
-  it("插入空折叠块后「开始记录」占位符不再叠在块上", () => {
-    const empty = createEditor({ type: "doc", content: [{ type: "paragraph" }] });
-    expect(empty.view.dom.firstElementChild?.getAttribute("data-placeholder")).toBe("开始记录...");
-    empty.destroy();
+  it("行首输入 >>> + 空格快速新建默认展开的折叠块", () => {
+    const editor = createEditor({ type: "doc", content: [para(">>>")] });
+    editor.commands.setTextSelection(4);
+    const handled = editor.view.someProp("handleTextInput", (fn) => fn(editor.view, 4, 4, " "));
+    expect(handled).toBe(true);
 
-    const withBlock = createEditor({ type: "doc", content: [block("", false)] });
-    expect(withBlock.view.dom.firstElementChild?.getAttribute("data-placeholder") ?? "").toBe("");
-    withBlock.destroy();
-  });
-
-  it("Tab 挂到前一兄弟折叠块之下", () => {
-    const editor = createEditor({ type: "doc", content: [block("甲", false), block("乙", false)] });
-    editor.commands.setTextSelection(9);
-    expect(pressKey(editor, "Tab")).toBe(true);
-
-    const content = editor.getJSON().content!;
-    expect(content).toHaveLength(1);
-    const outer = content[0];
-    expect(outer.attrs).toMatchObject({ open: true });
-    expect(outer.content![1].content![0].content![0]).toMatchObject({
-      content: [{ type: "text", text: "乙" }]
+    const doc = editor.getJSON().content!;
+    expect(doc).toHaveLength(1);
+    expect(doc[0]).toMatchObject({
+      type: "collapsibleBlock",
+      attrs: { open: true },
+      content: [{ type: "collapsibleTitle" }, { type: "collapsibleBody", content: [{ type: "paragraph" }] }]
     });
     expect(editor.state.selection.$from.parent.type.name).toBe("collapsibleTitle");
     editor.destroy();
   });
 
-  it("首个折叠块 Tab 不生效", () => {
-    const editor = createEditor({ type: "doc", content: [block("甲", false)] });
-    editor.commands.setTextSelection(2);
+  it("Tab / Shift-Tab 调整折叠标题嵌套层级且不误伤首个块", () => {
+    const editor = createEditor({ type: "doc", content: [block("甲", false), block("乙", false)] });
+    editor.commands.setTextSelection(3);
     expect(pressKey(editor, "Tab")).toBeUndefined();
+
+    editor.commands.setTextSelection(9);
+    expect(pressKey(editor, "Tab")).toBe(true);
     expect(editor.getJSON().content).toHaveLength(1);
-    editor.destroy();
-  });
+    expect(editor.state.selection.$from.parent.type.name).toBe("collapsibleTitle");
 
-  it("Shift-Tab 从父块上提一级", () => {
-    const editor = createEditor({
-      type: "doc",
-      content: [block("甲", true, [block("乙", false)])]
-    });
-    editor.commands.setTextSelection(7);
     expect(pressKey(editor, "Tab", { shiftKey: true })).toBe(true);
-
-    const content = editor.getJSON().content!;
-    expect(content).toHaveLength(2);
-    expect(content[1].content![0]).toMatchObject({ content: [{ type: "text", text: "乙" }] });
+    expect(editor.getJSON().content).toHaveLength(2);
     editor.destroy();
   });
 
@@ -204,5 +329,15 @@ describe("折叠块大纲式键盘交互", () => {
     const title = editor.getJSON().content![0].content![0];
     expect(title.content?.some((n) => n.type === "hardBreak")).toBe(true);
     editor.destroy();
+  });
+
+  it("插入空折叠块后「开始记录」占位符不再叠在块上", () => {
+    const empty = createEditor({ type: "doc", content: [{ type: "paragraph" }] });
+    expect(empty.view.dom.firstElementChild?.getAttribute("data-placeholder")).toBe("开始记录...");
+    empty.destroy();
+
+    const withBlock = createEditor({ type: "doc", content: [block("", true, [para()])] });
+    expect(withBlock.view.dom.firstElementChild?.getAttribute("data-placeholder") ?? "").toBe("");
+    withBlock.destroy();
   });
 });

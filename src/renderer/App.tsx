@@ -811,21 +811,18 @@ export default function App() {
 
   function insertCollapsibleBlock() {
     if (!editor || activeNote?.trashedAt) return;
-    const { selection } = editor.state;
-    const selectedNode = selection.$from.nodeAfter;
-    const insertPos = selectedNode?.type.name === "collapsibleBlock" ? selection.to : selection.from;
+    editor.chain().focus().insertCollapsibleBlock().run();
+  }
 
-    // 标题是文档内的真实节点：插入块后直接把光标落进标题（块起始 +1 进块、再 +1 进标题内容）
-    editor
-      .chain()
-      .focus()
-      .insertContentAt(insertPos, {
-        type: "collapsibleBlock",
-        attrs: { open: false },
-        content: [{ type: "collapsibleTitle" }, { type: "collapsibleBody" }]
-      })
-      .setTextSelection(insertPos + 2)
-      .run();
+  function focusEditorEnd() {
+    if (!editor) return;
+    const last = editor.state.doc.lastChild;
+    if (last?.type.name === "collapsibleBlock" && last.attrs.open === false && !activeNote?.trashedAt) {
+      const endPos = editor.state.doc.content.size;
+      editor.chain().focus().insertContentAt(endPos, { type: "paragraph" }).setTextSelection(endPos + 1).run();
+      return;
+    }
+    editor.commands.focus("end");
   }
 
   function insertMathBlock() {
@@ -2366,7 +2363,7 @@ export default function App() {
     {
       id: "collapsible-block",
       label: "折叠块",
-      hint: "可连续嵌套层级",
+      hint: "可收起 / 展开正文内容",
       run: () => insertCollapsibleBlock()
     },
     {
@@ -2774,7 +2771,7 @@ export default function App() {
               noteId={activeId}
               onHoverBlock={updateHoveredEditorBlock}
               onLeave={() => updateHoveredEditorBlock(null)}
-              onFocusEnd={() => editor?.commands.focus("end")}
+              onFocusEnd={focusEditorEnd}
               onFocus={() => editor?.commands.focus()}
               onImageChosen={(file) => void handleInsertImage(file)}
               onEditLink={handleLink}

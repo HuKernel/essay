@@ -393,6 +393,28 @@ export function EditorArea(props: EditorAreaProps) {
     setCtxMenu(null);
   }
 
+  /** 取消折叠：拆解折叠外壳为普通段落与正文块 */
+  function runUnwrapCollapsible() {
+    if (!editor || !ctxMenu) return;
+    editor.chain().focus().unwrapCollapsibleBlock(ctxMenu.start).run();
+    setCtxMenu(null);
+  }
+
+  /** 切换折叠块展开 / 收起 */
+  function runToggleCollapsibleOpen() {
+    if (!editor || !ctxMenu) return;
+    const { start, node } = ctxMenu;
+    editor
+      .chain()
+      .focus()
+      .command(({ tr }) => {
+        tr.setNodeMarkup(start, undefined, { ...node.attrs, open: node.attrs.open === false });
+        return true;
+      })
+      .run();
+    setCtxMenu(null);
+  }
+
   /** 切换子页面卡片布局 */
   function runSetPageLinkLayout(layout: "default" | "compact") {
     if (!editor || !ctxMenu) return;
@@ -807,6 +829,19 @@ export function EditorArea(props: EditorAreaProps) {
                   onClick={() => runSetPageLinkLayout("compact")}
                 >
                   <span>紧凑行内</span>
+                </button>
+                <span className="block-ctx-divider" aria-hidden="true" />
+              </>
+            ) : null}
+            {ctxMenu.node.type.name === "collapsibleBlock" ? (
+              <>
+                <button type="button" role="menuitem" onMouseDown={keepEditorFocus} onClick={runToggleCollapsibleOpen}>
+                  {ctxMenu.node.attrs.open === false ? <ChevronsDown size={13} /> : <ChevronsUp size={13} />}
+                  <span>{ctxMenu.node.attrs.open === false ? "展开内容" : "收起内容"}</span>
+                </button>
+                <button type="button" role="menuitem" onMouseDown={keepEditorFocus} onClick={runUnwrapCollapsible}>
+                  <Boxes size={13} />
+                  <span>取消折叠</span>
                 </button>
                 <span className="block-ctx-divider" aria-hidden="true" />
               </>
