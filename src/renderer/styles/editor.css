@@ -303,51 +303,54 @@
 
 .editor-surface .collapsible-block {
   position: relative;
-  margin: 18px 0;
-  border-left: 2px solid var(--collapsible-line);
-  border-radius: 18px;
-  background: transparent;
-  padding-left: 18px;
+  margin: 14px 0;
+  border: 1px solid color-mix(in srgb, var(--line-soft) 80%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface-soft) 52%, transparent);
+  padding: 8px 36px 8px 10px;
   transition:
-    border-left-color var(--motion-base) var(--ease-smooth),
-    background-color var(--motion-base) var(--ease-smooth),
-    box-shadow var(--motion-panel) var(--ease-smooth),
-    transform var(--motion-fast) ease,
-    padding-bottom var(--motion-base) var(--ease-smooth);
+    border-color var(--motion-base) var(--ease-smooth),
+    background-color var(--motion-base) var(--ease-smooth);
+}
+
+.editor-surface .collapsible-block .collapsible-block {
+  margin: 8px 0;
 }
 
 .editor-surface .collapsible-block.is-selected {
-  border-left-color: color-mix(in srgb, var(--accent-color) 50%, transparent);
+  border-color: color-mix(in srgb, var(--accent-color) 46%, var(--line-strong));
 }
 
 .editor-surface .collapsible-block:hover {
-  border-left-color: color-mix(in srgb, var(--accent-color) 44%, var(--collapsible-line));
-  transform: translateY(-1px);
-  background: linear-gradient(180deg, color-mix(in srgb, var(--accent-color) 4%, transparent) 0%, transparent 100%);
+  border-color: var(--line-strong);
+  background: color-mix(in srgb, var(--surface-soft) 78%, transparent);
 }
 
 .editor-surface.ProseMirror-focused .collapsible-block.is-current-block {
-  border-left-color: color-mix(in srgb, var(--accent-color) 62%, var(--collapsible-line));
-  background: color-mix(in srgb, var(--accent-color) 6%, transparent);
+  border-color: color-mix(in srgb, var(--accent-color) 45%, var(--line-strong));
+  background: color-mix(in srgb, var(--accent-color) 3.5%, var(--surface-soft));
 }
 
-/* 拖拽柄与展开箭头绝对定位覆盖在标题行左侧，标题本身是文档内的真实节点 */
+/* 拖拽柄与展开箭头定位在标题行左侧，展开后内容区左侧引出一条垂直引导线与之对齐 */
 .editor-surface .collapsible-block-chrome {
   position: absolute;
-  top: 0;
-  left: 18px;
+  top: 8px;
+  left: 6px;
   z-index: 1;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
   height: 28px;
-  transition: transform var(--motion-fast) ease;
 }
 
 .editor-surface .collapsible-block-title-wrap {
   min-height: 28px;
-  margin-bottom: 8px;
-  padding-left: 56px;
+  margin-bottom: 4px;
+  padding-left: 38px;
+}
+
+.editor-surface .collapsible-block[data-open="false"] .collapsible-block-title-wrap {
+  margin-bottom: 0;
 }
 
 .editor-surface .collapsible-block-title-wrap.is-empty .collapsible-block-title::before {
@@ -356,21 +359,19 @@
   top: 0;
   left: 0;
   color: var(--subtle-text);
+  font-weight: 400;
   pointer-events: none;
 }
 
 .editor-surface .collapsible-block-drag,
 .editor-surface .collapsible-block-toggle {
   display: inline-flex;
-  width: 22px;
-  height: 22px;
   align-items: center;
   justify-content: center;
   border: 0;
-  border-radius: 8px;
+  border-radius: 7px;
   background: transparent;
   color: var(--subtle-text);
-  opacity: 0.4;
   padding: 0;
   transition:
     opacity var(--motion-fast) ease,
@@ -380,6 +381,9 @@
 }
 
 .editor-surface .collapsible-block-drag {
+  width: 16px;
+  height: 22px;
+  opacity: 0;
   cursor: grab;
 }
 
@@ -388,6 +392,9 @@
 }
 
 .editor-surface .collapsible-block-toggle {
+  width: 22px;
+  height: 22px;
+  opacity: 0.78;
   transition:
     opacity var(--motion-fast) ease,
     color var(--motion-fast) ease,
@@ -422,6 +429,7 @@
   position: relative;
   min-width: 0;
   color: var(--text-color);
+  font-weight: 560;
   padding: 2px 0;
   transition: color var(--motion-fast) ease;
 }
@@ -432,8 +440,8 @@
 
 .editor-surface .collapsible-block-menu-wrap {
   position: absolute;
-  top: 0;
-  right: 0;
+  top: 8px;
+  right: 8px;
   z-index: 1;
 }
 
@@ -445,27 +453,28 @@
 
 .editor-surface .collapsible-block-menu-trigger {
   display: inline-flex;
-  width: 30px;
-  height: 30px;
+  width: 26px;
+  height: 26px;
   align-items: center;
   justify-content: center;
   border: 1px solid transparent;
-  border-radius: 12px;
-  background: var(--surface-raised);
+  border-radius: 8px;
+  background: transparent;
   color: var(--subtle-text);
   opacity: 0;
-  transform: translateY(4px);
   transition:
     opacity var(--motion-fast) ease,
-    transform var(--motion-base) var(--ease-smooth),
     border-color var(--motion-fast) ease,
+    background-color var(--motion-fast) ease,
     color var(--motion-fast) ease;
 }
 
 .editor-surface .collapsible-block-menu-trigger:hover,
 .editor-surface .collapsible-block-menu-trigger.is-open {
   border-color: var(--line-soft);
+  background: var(--surface-raised);
   color: var(--text-color);
+  opacity: 1;
 }
 
 .editor-surface .collapsible-block-menu {
@@ -475,7 +484,7 @@
   z-index: 61;
   min-width: 104px;
   border: 1px solid var(--panel-border);
-  border-radius: 14px;
+  border-radius: 12px;
   background: var(--surface-raised);
   box-shadow: var(--shadow-floating);
   padding: 6px;
@@ -486,11 +495,11 @@
 .editor-surface .collapsible-block-menu-delete {
   display: inline-flex;
   width: 100%;
-  height: 34px;
+  height: 32px;
   align-items: center;
   gap: 8px;
   border: 0;
-  border-radius: 10px;
+  border-radius: 8px;
   background: transparent;
   color: var(--danger-color);
   padding: 0 10px;
@@ -504,17 +513,21 @@
   display: grid;
   grid-template-rows: 1fr;
   opacity: 1;
-  margin-top: 2px;
+  margin: 4px 0 0 28px;
+  border-left: 1.5px solid var(--collapsible-line);
+  padding-left: 14px;
   transition:
     grid-template-rows var(--motion-panel) var(--ease-smooth),
     opacity var(--motion-base) ease,
-    margin-top var(--motion-base) ease;
+    margin-top var(--motion-base) ease,
+    border-color var(--motion-base) ease;
 }
 
 .editor-surface .collapsible-block[data-open="false"] .collapsible-block-body {
   grid-template-rows: 0fr;
   opacity: 0;
-  margin-top: -4px;
+  margin-top: 0;
+  border-left-color: transparent;
   pointer-events: none;
 }
 
@@ -528,7 +541,7 @@
 }
 
 .editor-surface .collapsible-block[data-open="false"] .collapsible-block-content {
-  transform: translateY(-8px) scaleY(0.985);
+  transform: translateY(-6px) scaleY(0.985);
   opacity: 0;
 }
 
@@ -536,46 +549,49 @@
   margin-top: 0;
 }
 
+.editor-surface .collapsible-block-content > :last-child {
+  margin-bottom: 0;
+}
+
 .editor-surface .collapsible-block-insert {
   display: inline-flex;
-  min-height: 28px;
+  min-height: 26px;
   align-items: center;
   border: 0;
   background: transparent;
   color: var(--subtle-text);
-  font: inherit;
-  padding: 0 0 0 28px;
-  opacity: 0.76;
+  font-size: 13px;
+  padding: 0;
+  opacity: 0.72;
   transition:
     color var(--motion-fast) ease,
-    transform var(--motion-fast) ease,
     opacity var(--motion-fast) ease;
 }
 
 .editor-surface .collapsible-block-insert:hover {
   color: var(--text-color);
-  transform: translateX(2px);
   opacity: 1;
 }
 
 .editor-surface .collapsible-block:hover .collapsible-block-drag,
+.editor-surface .collapsible-block.is-current-block .collapsible-block-drag {
+  opacity: 0.6;
+}
+
+.editor-surface .collapsible-block:hover .collapsible-block-drag:hover {
+  opacity: 1;
+}
+
 .editor-surface .collapsible-block:hover .collapsible-block-toggle,
 .editor-surface .collapsible-block:hover .collapsible-block-menu-trigger,
-.editor-surface .collapsible-block.is-current-block .collapsible-block-drag,
 .editor-surface .collapsible-block.is-current-block .collapsible-block-toggle,
 .editor-surface .collapsible-block.is-current-block .collapsible-block-menu-trigger {
   opacity: 1;
-  transform: translateY(0);
 }
 
 .editor-surface .collapsible-block[data-open="false"]:hover .collapsible-block-toggle,
 .editor-surface .collapsible-block[data-open="false"].is-current-block .collapsible-block-toggle {
   transform: rotate(-90deg);
-}
-
-.editor-surface .collapsible-block.is-hovered-block .collapsible-block-chrome,
-.editor-surface .collapsible-block.is-current-block .collapsible-block-chrome {
-  transform: translateX(1px);
 }
 
 /* ---------- 表格 ----------

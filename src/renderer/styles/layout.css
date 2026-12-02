@@ -57,11 +57,20 @@
 
 .workspace {
   position: relative;
-  display: grid;
+  display: flex;
+  flex-direction: column;
   height: 100%;
   overflow: hidden;
-  grid-template-rows: minmax(0, 1fr);
   background: var(--app-bg);
+}
+
+.workspace > .tabbar {
+  flex: 0 0 auto;
+}
+
+.workspace > .workspace-main {
+  flex: 1 1 0%;
+  min-height: 0;
 }
 
 .document-stage {

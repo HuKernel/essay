@@ -1,3 +1,8 @@
+## 0.9.123 - 2026-12-02
+
+- **Tab Bar Placement & Sync**: Moved `TabBar` out of the root `.app-shell` grid (where missing grid coordinates pushed it to row 3 col 1 at the bottom-left below the Sidebar) into `.workspace` right under the breadcrumb `TopBar`; kept open blank multi-tabs in `notes` / "全部记录" until closed, cleared stale folder/tag filters when switching to "全部记录", returned to reader view when selecting a tab, inherited active folder / `active` view on `openNewTab`, and pruned deleted/purged notes from open tabs.
+- **Collapsible Block Visual Polish**: Replaced the curved one-sided `border-left` hook (`border-radius: 18px`) and hover vertical jump (`translateY(-1px)`) on `.collapsible-block` with a cohesive rounded container, hover-reveal drag handle and action trigger, aligned header chevron + title + straight body indentation guide line, and aligned empty-body insert prompt.
+
 ## 0.9.122 - 2026-12-02
 
 - **Search & Find**: Added CJK/substring search fallback with matched snippets (`notes:search-hits`), eliminated the N+1 metadata query in `listNoteSummaries`, fixed dead return in `readNote` and dialog title encoding, and upgraded in-note find to match text across inline formatting marks and auto-expand collapsed blocks during navigation.

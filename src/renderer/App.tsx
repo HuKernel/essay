@@ -210,8 +210,22 @@ export default function App() {
 
   // ---------- 多标签 ----------
   const [tabs, setTabs] = useState<string[]>([]);
+  const tabsRef = useRef<string[]>([]);
   const [activeTabIndex, setActiveTabIndex] = useState(0);
   const [editorReloadNonce, setEditorReloadNonce] = useState(0);
+
+  useEffect(() => {
+    tabsRef.current = tabs;
+  }, [tabs]);
+
+  function pruneTabsByIds(removedIds: Iterable<string>) {
+    const removed = new Set(removedIds);
+    if (removed.size === 0) return;
+    const next = tabsRef.current.filter((id) => !removed.has(id));
+    if (next.length === tabsRef.current.length) return;
+    setTabs(next);
+    setActiveTabIndex((idx) => Math.max(0, Math.min(idx, Math.max(next.length - 1, 0))));
+  }
 
   // 笔记加载后恢复上次会话的标签（无效 id 过滤）
   useEffect(() => {
@@ -250,6 +264,7 @@ export default function App() {
     const noteId = tabs[index];
     if (!noteId) return;
     setActiveTabIndex(index);
+    setCenterView("reader");
     void handleSelectNote(noteId);
   }
 
@@ -287,8 +302,11 @@ export default function App() {
   async function openNewTab() {
     if ((await saveActive({ skipClean: true })) === null) return;
     const created = await window.suiji.createNote();
-    setNotes((current) => sortNotes([created, ...current]));
-    openInNewTab(created.id);
+    const note = selectedFolder ? await window.suiji.saveNote({ ...created, folder: selectedFolder }) : created;
+    setNotes((current) => sortNotes([note, ...current]));
+    setLoadedNoteIds((current) => new Set(current).add(note.id));
+    setViewMode("active");
+    openInNewTab(note.id);
     focusEditorSoon();
   }
 
@@ -850,12 +868,13 @@ export default function App() {
   }, [activeId, loadedNoteIds]);
 
   // 离开一条笔记后（切换/新建/恢复会话等任何改变当前笔记的入口）：
-  // 若它自始至终没有任何内容（新建未输入，或输入后又被删光），直接物理清除
+  // 若它自始至终没有任何内容且未作为多标签页保留，直接物理清除
   const prevActiveIdRef = useRef("");
   useEffect(() => {
     const prevId = prevActiveIdRef.current;
     prevActiveIdRef.current = activeId;
     if (!prevId || prevId === activeId) return;
+    if (tabsRef.current.length > 1 && tabsRef.current.includes(prevId)) return;
     const prev = notesRef.current.find((note) => note.id === prevId);
     if (!prev || !isBlankNote(prev)) return;
     void window.suiji.purgeNote(prevId).then(() => {
@@ -1573,6 +1592,7 @@ export default function App() {
     const created = await window.suiji.createNote();
     const note = selectedFolder ? await window.suiji.saveNote({ ...created, folder: selectedFolder }) : created;
     setNotes((current) => sortNotes([note, ...current]));
+    setLoadedNoteIds((current) => new Set(current).add(note.id));
     setActiveId(note.id);
     setViewMode("active");
     focusEditorSoon();
@@ -1634,6 +1654,7 @@ export default function App() {
     const note = notes.find((item) => item.id === id);
     if (!note) return;
     await window.suiji.deleteNote(id);
+    pruneTabsByIds([id]);
     await reloadNotes(viewMode === "trash" ? "trash" : "active");
     // Craft 式无确认删除：有回收站兜底，用 Toast 提供撤销入口
     showToast(`已将「${note.title || "未命名记录"}」移到回收站`, () => void handleRestoreNote(id));
@@ -1658,6 +1679,7 @@ export default function App() {
     try {
       const deletedIds = await window.suiji.deleteNotes(targets.map((note) => note.id));
       const deletedTargets = targets.filter((note) => deletedIds.includes(note.id));
+      pruneTabsByIds(deletedIds);
       await refreshNotesPreservingActive();
       // 批量删除也走回收站兜底；撤销时整体恢复并刷新当前列表
       showToast(`已将 ${deletedTargets.length} 篇记录移到回收站`, () => {
@@ -1863,13 +1885,15 @@ export default function App() {
       icon: "trash",
       onConfirm: async () => {
         await window.suiji.purgeNote(id);
+        pruneTabsByIds([id]);
         await reloadNotes("trash");
       }
     });
   }
 
   function handleEmptyTrash() {
-    const trashedCount = notesRef.current.filter((note) => Boolean(note.trashedAt)).length;
+    const trashedIds = notesRef.current.filter((note) => Boolean(note.trashedAt)).map((note) => note.id);
+    const trashedCount = trashedIds.length;
     if (!trashedCount) return;
     setConfirmDialog({
       title: "清空回收站",
@@ -1879,6 +1903,7 @@ export default function App() {
       icon: "trash",
       onConfirm: async () => {
         const removed = await window.suiji.emptyTrash();
+        pruneTabsByIds(trashedIds);
         await reloadNotes("trash");
         showToast(`已清空回收站（共删除 ${removed} 篇）`);
       }
@@ -2514,13 +2539,6 @@ export default function App() {
             ) : null}
           </nav>
         </TopBar>
-        <TabBar
-          tabs={tabItems}
-          activeIndex={activeTabIndex}
-          onSelect={selectTab}
-          onClose={closeTab}
-          onNew={() => void openNewTab()}
-        />
 
       <Sidebar
         sidebarCollapsed={sidebarCollapsed}
@@ -2553,6 +2571,10 @@ export default function App() {
           void (async () => {
             // 先落盘当前未保存的修改，再切换，避免 650ms 防抖窗口内丢内容
             await saveActive({ skipClean: true });
+            if (mode === "active") {
+              setSelectedFolder("");
+              setSelectedTag("");
+            }
             setViewMode(mode);
             setCenterView("list");
           })();
@@ -2577,6 +2599,13 @@ export default function App() {
       />
 
         <section className="workspace">
+          <TabBar
+            tabs={tabItems}
+            activeIndex={activeTabIndex}
+            onSelect={selectTab}
+            onClose={closeTab}
+            onNew={() => void openNewTab()}
+          />
           <div className="workspace-main">
             {centerView === "home" ? (
               <WorkspaceHome
