@@ -18,6 +18,8 @@ export type WindowKeybindingHandlers = {
   openSettings: () => void;
   shortcutsOpen: boolean;
   closeShortcuts: () => void;
+  aboutOpen: boolean;
+  closeAbout: () => void;
   paletteOpen: boolean;
   closePalette: () => void;
   tagRenameOpen: boolean;
@@ -52,6 +54,10 @@ export function useWindowKeybindings(handlers: WindowKeybindingHandlers) {
         // 快捷键面板恒在最上层，按层级逐层关闭弹窗/查找/专注模式
         if (h.shortcutsOpen) {
           h.closeShortcuts();
+          return;
+        }
+        if (h.aboutOpen) {
+          h.closeAbout();
           return;
         }
         if (h.paletteOpen) {

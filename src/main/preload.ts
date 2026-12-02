@@ -74,6 +74,7 @@ const api = {
   hideWindow: () => ipcRenderer.invoke("window:hide") as Promise<void>,
   quit: () => ipcRenderer.invoke("app:quit") as Promise<void>,
   about: () => ipcRenderer.invoke("app:about") as Promise<void>,
+  getAppVersion: () => ipcRenderer.invoke("app:version") as Promise<string>,
   getUpdateState: () => ipcRenderer.invoke("app:get-update-state") as Promise<AppUpdateState>,
   checkForUpdates: () => ipcRenderer.invoke("app:check-for-updates", { silent: false }) as Promise<AppUpdateState>,
   downloadUpdate: () => ipcRenderer.invoke("app:download-update") as Promise<AppUpdateState>,
@@ -90,6 +91,13 @@ const api = {
     ipcRenderer.on("menu:check-updates", listener);
     return () => {
       ipcRenderer.removeListener("menu:check-updates", listener);
+    };
+  },
+  onOpenAbout: (callback: () => void) => {
+    const listener = () => callback();
+    ipcRenderer.on("menu:about", listener);
+    return () => {
+      ipcRenderer.removeListener("menu:about", listener);
     };
   },
   onNewNote: (callback: () => void) => {

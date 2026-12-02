@@ -1280,3 +1280,130 @@ input[type="range"] {
   color: #ffffff;
   filter: brightness(1.06);
 }
+
+/* ---------- 关于随记弹窗 ---------- */
+
+.about-modal {
+  width: min(520px, calc(100vw - 32px));
+  display: grid;
+  gap: 14px;
+}
+
+.about-hero {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  border: 1px solid var(--line-soft);
+  border-radius: 24px;
+  background: linear-gradient(180deg, var(--layer-section-top) 0%, var(--layer-section-bottom) 100%);
+  padding: 18px;
+}
+
+.about-logo {
+  flex: 0 0 auto;
+  width: 60px;
+  height: 60px;
+  border-radius: 16px;
+  overflow: hidden;
+  box-shadow: 0 8px 20px color-mix(in srgb, #234238 22%, transparent);
+}
+
+.about-logo-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.about-hero-copy {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.about-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.about-highlights {
+  display: grid;
+  gap: 8px;
+}
+
+.about-highlight-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: flex-start;
+  gap: 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 18px;
+  background: var(--surface-raised);
+  padding: 12px 14px;
+}
+
+.about-highlight-icon {
+  margin-top: 2px;
+  color: var(--accent-color);
+}
+
+.about-highlight-card strong {
+  display: block;
+  color: var(--text-color);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.about-highlight-card p {
+  margin: 3px 0 0;
+  color: var(--muted-text);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.about-update-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 18px;
+  background: var(--surface-raised);
+  padding: 12px 14px;
+}
+
+.about-update-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.about-update-copy strong {
+  color: var(--text-color);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.about-update-copy span {
+  color: var(--muted-text);
+  font-size: 12px;
+}
+
+.about-footer-meta {
+  margin: 0;
+  color: var(--subtle-text);
+  font-size: 11.5px;
+  text-align: center;
+}
+
+.about-modal-actions {
+  justify-content: space-between;
+  margin-top: 4px;
+}
+
+.about-secondary-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

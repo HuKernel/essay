@@ -29,7 +29,7 @@ import { removeNoteMetadata, type NoteMetadataKind } from "../shared/note-metada
 import { hasMarkdownFence, looksLikeMarkdown, markdownToDoc } from "../shared/markdown-doc";
 import { SHORTCUT_HINTS } from "../shared/shortcuts";
 import type { AppSettings, BackupEntry, BatchExportFormat, NoteRecord, NoteSummary } from "../shared/types";
-import { GITHUB_LATEST_RELEASE_URL, type AppUpdateState } from "../shared/update";
+import { GITHUB_LATEST_RELEASE_URL, GITHUB_REPO_NAME, GITHUB_REPO_OWNER, type AppUpdateState } from "../shared/update";
 import {
   DEFAULT_APP_SETTINGS,
   FONT_PRESETS,
@@ -98,6 +98,9 @@ const SettingsModal = lazy(() =>
 );
 const ShortcutsModal = lazy(() =>
   import("./components/ShortcutsModal").then((module) => ({ default: module.ShortcutsModal }))
+);
+const AboutModal = lazy(() =>
+  import("./components/AboutModal").then((module) => ({ default: module.AboutModal }))
 );
 
 type ActiveEditor = NonNullable<ReturnType<typeof useEditor>>;
@@ -202,6 +205,8 @@ export default function App() {
   const [openTasks, setOpenTasks] = useState<OpenTask[]>([]);
   const [imageUrlDialog, setImageUrlDialog] = useState<{ draft: string } | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
+  const [appVersion, setAppVersion] = useState("");
   const [updateState, setUpdateState] = useState<AppUpdateState | null>(null);
   const [dismissedUpdateKey, setDismissedUpdateKey] = useState<string | null>(null);
   const [manualUpdateBannerOpen, setManualUpdateBannerOpen] = useState(false);
@@ -1059,9 +1064,17 @@ export default function App() {
   // 应用内更新状态订阅（GitHub Releases 发现新版 / 下载进度 / 就绪提示）
   useEffect(() => {
     let active = true;
+    void window.suiji.getAppVersion?.()
+      .then((ver) => {
+        if (active && ver) setAppVersion(ver);
+      })
+      .catch(() => undefined);
     void window.suiji.getUpdateState?.()
       .then((next) => {
-        if (active && next) setUpdateState(next);
+        if (active && next) {
+          setUpdateState(next);
+          if (next.currentVersion) setAppVersion(next.currentVersion);
+        }
       })
       .catch(() => undefined);
     const disposeState = window.suiji.onUpdateState?.((next) => setUpdateState(next));
@@ -1069,10 +1082,12 @@ export default function App() {
       setDismissedUpdateKey(null);
       setManualUpdateBannerOpen(true);
     });
+    const disposeAbout = window.suiji.onOpenAbout?.(() => setAboutOpen(true));
     return () => {
       active = false;
       disposeState?.();
       disposeMenu?.();
+      disposeAbout?.();
     };
   }, []);
 
@@ -1127,6 +1142,7 @@ export default function App() {
     updateState &&
       !privacyLocked &&
       !settingsOpen &&
+      !aboutOpen &&
       ((updateState.phase === "available" && updateKey !== dismissedUpdateKey) ||
         (updateState.phase === "downloaded" && updateKey !== dismissedUpdateKey) ||
         (manualUpdateBannerOpen && updateState.phase !== "idle"))
@@ -1222,6 +1238,8 @@ export default function App() {
     openSettings,
     shortcutsOpen,
     closeShortcuts: () => setShortcutsOpen(false),
+    aboutOpen,
+    closeAbout: () => setAboutOpen(false),
     paletteOpen: Boolean(palette),
     closePalette: () => setPalette(null),
     tagRenameOpen: Boolean(tagRename),
@@ -2676,7 +2694,7 @@ export default function App() {
         onOpenHistory={() => void handleOpenHistory()}
         onExportNote={(format) => void handleExport(format)}
         onBatchExport={(format) => void handleBatchExport(format)}
-        onAbout={() => void window.suiji.about()}
+        onAbout={() => setAboutOpen(true)}
         onQuit={() => void window.suiji.quit()}
         onCreateNote={() => {
           void handleCreate();
@@ -3057,6 +3075,23 @@ export default function App() {
       {shortcutsOpen ? (
         <Suspense fallback={null}>
           <ShortcutsModal onClose={() => setShortcutsOpen(false)} />
+        </Suspense>
+      ) : null}
+      {aboutOpen ? (
+        <Suspense fallback={null}>
+          <AboutModal
+            version={appVersion || updateState?.currentVersion || ""}
+            updateState={updateState}
+            onCheckUpdates={() => void handleCheckUpdates(false)}
+            onDownloadUpdate={() => void handleDownloadUpdate()}
+            onInstallUpdate={() => void handleInstallUpdate()}
+            onOpenReleasePage={handleOpenReleasePage}
+            onOpenGitHub={() =>
+              void window.suiji.openExternalLink(`https://github.com/${GITHUB_REPO_OWNER}/${GITHUB_REPO_NAME}`)
+            }
+            onOpenShortcuts={() => setShortcutsOpen(true)}
+            onClose={() => setAboutOpen(false)}
+          />
         </Suspense>
       ) : null}
       {toast ? (

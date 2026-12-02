@@ -1,3 +1,7 @@
+## 0.9.127 - 2026-12-02
+
+- **Themed About Modal (`AboutModal`)**: Replaced the unstyled native OS `dialog.showMessageBox` in「关于随记」with a themed, glassmorphic React `AboutModal` featuring the Suiji logo SVG, version badge, core privacy/local-first/editor highlights, built-in update check/download/restart controls, quick Shortcuts & GitHub links, Help-menu IPC dispatch (`menu:about`), `Esc` key dismissal, and `app:version` query.
+
 ## 0.9.126 - 2026-12-02
 
 - **GitHub Releases In-App Auto-Update & Notifications**: Integrated `electron-updater` targeting `HuKernel/essay` GitHub Releases (`package.json` `publish` config + repository metadata), adding silent background startup update checks (configurable via Settings「自动检查更新」), Help menu「检查更新...」trigger, tray desktop notifications when hidden, TopBar update status pill, floating `UpdateBanner` with release notes and live download progress, Settings version/update controls, safe dirty-note/DB flush before `quitAndInstall`, and graceful GitHub Release download fallback for Portable / unpackaged environments.

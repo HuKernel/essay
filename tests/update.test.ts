@@ -11,6 +11,7 @@ import {
   GITHUB_LATEST_RELEASE_URL,
   normalizeReleaseNotes
 } from "../src/shared/update";
+import { AboutModal } from "../src/renderer/components/AboutModal";
 import { TopBar } from "../src/renderer/components/TopBar";
 import { UpdateBanner } from "../src/renderer/components/UpdateBanner";
 
@@ -209,6 +210,58 @@ describe("更新通知 UI 与顶栏状态胶囊", () => {
       installBtn?.click();
     });
     expect(onInstall).toHaveBeenCalledOnce();
+
+    act(() => {
+      root.unmount();
+    });
+    host.remove();
+  });
+
+  it("关于随记弹窗正常渲染品牌标识、版本号与快捷操作", () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const onCheckUpdates = vi.fn();
+    const onOpenShortcuts = vi.fn();
+    const onClose = vi.fn();
+
+    act(() => {
+      root.render(
+        createElement(AboutModal, {
+          version: "0.9.127",
+          updateState: createInitialUpdateState("0.9.127", true),
+          onCheckUpdates,
+          onDownloadUpdate: vi.fn(),
+          onInstallUpdate: vi.fn(),
+          onOpenReleasePage: vi.fn(),
+          onOpenGitHub: vi.fn(),
+          onOpenShortcuts,
+          onClose
+        })
+      );
+    });
+
+    expect(host.querySelector('.modal.about-modal[aria-label="关于随记"]')).toBeTruthy();
+    expect(host.querySelector(".about-logo-svg")).toBeTruthy();
+    expect(host.textContent).toContain("v0.9.127");
+    expect(host.textContent).toContain("HuKernel/essay");
+
+    const checkBtn = Array.from(host.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("检查更新")
+    );
+    act(() => {
+      checkBtn?.click();
+    });
+    expect(onCheckUpdates).toHaveBeenCalledOnce();
+
+    const shortcutsBtn = Array.from(host.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("快捷键")
+    );
+    act(() => {
+      shortcutsBtn?.click();
+    });
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(onOpenShortcuts).toHaveBeenCalledOnce();
 
     act(() => {
       root.unmount();

@@ -2690,17 +2690,8 @@ function refreshIdleLockMonitor() {
 }
 
 function showAboutDialog() {
-  const options = {
-    type: "info",
-    title: "关于随记",
-    message: "随记",
-    detail: `版本：${app.getVersion()}\n版权：Copyright (c) 2026 Suiji. All rights reserved.\n\n随记是快捷呼出的本地自动保存富文本记录工具。可选启用本地加密来保护数据库、历史版本和整库备份；单篇与批量导出可按需选择明文或加密。`
-  } as const;
-  if (mainWindow) {
-    void dialog.showMessageBox(mainWindow, options);
-  } else {
-    void dialog.showMessageBox(options);
-  }
+  showWindow();
+  mainWindow?.webContents.send("menu:about");
 }
 
 let rendererFlushSequence = 0;
@@ -3088,6 +3079,7 @@ function registerIpc() {
   ipcMain.handle("app:about", () => {
     showAboutDialog();
   });
+  ipcMain.handle("app:version", () => app.getVersion());
   ipcMain.handle("notes:save-asset", async (_event, payload: unknown) => {
     const body = payload as { data?: unknown; ext?: unknown };
     const ext =

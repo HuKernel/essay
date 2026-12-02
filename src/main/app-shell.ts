@@ -8,6 +8,7 @@ type MenuChannel =
   | "menu:history"
   | "menu:settings"
   | "menu:shortcuts"
+  | "menu:about"
   | "menu:check-updates"
   | "menu:find"
   | "menu:replace"
