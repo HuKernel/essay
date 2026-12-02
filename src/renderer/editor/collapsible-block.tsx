@@ -120,7 +120,10 @@ function CollapsibleBlockView({ editor, getPos, node, selected, updateAttributes
           className={open ? "collapsible-block-toggle is-open" : "collapsible-block-toggle"}
           title={open ? "收起折叠块" : "展开折叠块"}
           aria-label={open ? "收起折叠块" : "展开折叠块"}
-          onMouseDown={(event) => event.stopPropagation()}
+          onMouseDown={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+          }}
           onClick={(event) => {
             event.stopPropagation();
             updateAttributes({ open: !open });
@@ -135,8 +138,14 @@ function CollapsibleBlockView({ editor, getPos, node, selected, updateAttributes
           className={menuOpen ? "collapsible-block-menu-trigger is-open" : "collapsible-block-menu-trigger"}
           aria-label="折叠块操作"
           title="折叠块操作"
-          onMouseDown={(event) => event.stopPropagation()}
-          onClick={() => setMenuOpen((current) => !current)}
+          onMouseDown={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+          }}
+          onClick={(event) => {
+            event.stopPropagation();
+            setMenuOpen((current) => !current);
+          }}
         >
           <MoreHorizontal size={14} />
         </button>
@@ -145,12 +154,24 @@ function CollapsibleBlockView({ editor, getPos, node, selected, updateAttributes
             <div
               className="collapsible-block-menu-backdrop"
               onMouseDown={(event) => {
+                event.preventDefault();
                 event.stopPropagation();
                 setMenuOpen(false);
               }}
             />
             <div className="collapsible-block-menu" onMouseDown={(event) => event.stopPropagation()}>
-              <button type="button" className="collapsible-block-menu-delete" onClick={deleteBlock}>
+              <button
+                type="button"
+                className="collapsible-block-menu-delete"
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                }}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  deleteBlock();
+                }}
+              >
                 <Trash2 size={14} />
                 删除
               </button>

@@ -846,6 +846,8 @@
 /* ---------- 代码块工具头（语言选择 + 复制） ---------- */
 
 .editor-surface .code-block-header {
+  position: relative;
+  z-index: 5;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -881,12 +883,6 @@
 .editor-surface .code-block-language.is-open {
   background: rgba(255, 255, 255, 0.1);
   opacity: 1;
-}
-
-.editor-surface .code-block-language-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
 }
 
 .editor-surface .code-block-language-menu {

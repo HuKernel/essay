@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import CodeBlockLowlight from "@tiptap/extension-code-block-lowlight";
 import { NodeViewContent, NodeViewWrapper, ReactNodeViewRenderer } from "@tiptap/react";
 
@@ -99,14 +99,31 @@ function MermaidPreview({ source }: { source: string }) {
   );
 }
 
+function stopButtonEvent(event: React.MouseEvent) {
+  event.preventDefault();
+  event.stopPropagation();
+}
+
 function CodeBlockView({ node, updateAttributes }: NodeViewProps) {
   const [copied, setCopied] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const languageWrapRef = useRef<HTMLDivElement | null>(null);
   const lineCount = node.textContent ? node.textContent.split("\n").length : 1;
   // 超过阈值时默认折叠（仅在初次挂载时判定，避免正在输入新行时突然收起）
   const [collapsed, setCollapsed] = useState(() => lineCount > CODE_COLLAPSE_LINE_LIMIT);
   const language = typeof node.attrs.language === "string" ? node.attrs.language : "";
   const currentLabel = CODE_LANGUAGES.find(([value]) => value === language)?.[1] ?? "自动";
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onMouseDown = (event: MouseEvent) => {
+      const target = event.target;
+      if (target instanceof Node && languageWrapRef.current?.contains(target)) return;
+      setMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onMouseDown, true);
+    return () => document.removeEventListener("mousedown", onMouseDown, true);
+  }, [menuOpen]);
 
   async function copyCode() {
     try {
@@ -126,41 +143,40 @@ function CodeBlockView({ node, updateAttributes }: NodeViewProps) {
   return (
     <NodeViewWrapper className={collapsed ? "code-block is-collapsed" : "code-block"}>
       <div className="code-block-header" contentEditable={false}>
-        <div className="code-block-language-wrap">
+        <div ref={languageWrapRef} className="code-block-language-wrap">
           <button
             type="button"
             className={menuOpen ? "code-block-language is-open" : "code-block-language"}
             aria-label="代码语言"
             aria-expanded={menuOpen}
-            onClick={() => setMenuOpen((current) => !current)}
+            onMouseDown={stopButtonEvent}
+            onClick={(event) => {
+              event.stopPropagation();
+              setMenuOpen((current) => !current);
+            }}
           >
             {currentLabel}
             <ChevronDown size={12} />
           </button>
           {menuOpen ? (
-            <>
-              <div
-                className="code-block-language-backdrop"
-                onMouseDown={(event) => {
-                  event.stopPropagation();
-                  setMenuOpen(false);
-                }}
-              />
-              <div className="code-block-language-menu" role="listbox" aria-label="选择代码语言">
-                {CODE_LANGUAGES.map(([value, label]) => (
-                  <button
-                    key={value || "auto"}
-                    type="button"
-                    role="option"
-                    aria-selected={value === language}
-                    className={value === language ? "is-active" : ""}
-                    onClick={() => pickLanguage(value)}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </>
+            <div className="code-block-language-menu" role="listbox" aria-label="选择代码语言">
+              {CODE_LANGUAGES.map(([value, label]) => (
+                <button
+                  key={value || "auto"}
+                  type="button"
+                  role="option"
+                  aria-selected={value === language}
+                  className={value === language ? "is-active" : ""}
+                  onMouseDown={stopButtonEvent}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    pickLanguage(value);
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
           ) : null}
         </div>
         <div className="code-block-actions">
@@ -169,6 +185,7 @@ function CodeBlockView({ node, updateAttributes }: NodeViewProps) {
             className="code-block-toggle"
             aria-label={collapsed ? "展开代码" : "折叠代码"}
             aria-expanded={!collapsed}
+            onMouseDown={stopButtonEvent}
             onClick={(event) => {
               event.stopPropagation();
               setCollapsed((current) => !current);
@@ -177,7 +194,16 @@ function CodeBlockView({ node, updateAttributes }: NodeViewProps) {
             {collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
             {collapsed ? `展开 (${lineCount} 行)` : "折叠"}
           </button>
-          <button type="button" className="code-block-copy" aria-label="复制代码" onClick={copyCode}>
+          <button
+            type="button"
+            className="code-block-copy"
+            aria-label="复制代码"
+            onMouseDown={stopButtonEvent}
+            onClick={(event) => {
+              event.stopPropagation();
+              void copyCode();
+            }}
+          >
             {copied ? <Check size={13} /> : <Copy size={13} />}
             {copied ? "已复制" : "复制"}
           </button>
@@ -189,6 +215,7 @@ function CodeBlockView({ node, updateAttributes }: NodeViewProps) {
           type="button"
           className="code-block-collapsed-hint"
           contentEditable={false}
+          onMouseDown={stopButtonEvent}
           onClick={(event) => {
             event.stopPropagation();
             setCollapsed(false);

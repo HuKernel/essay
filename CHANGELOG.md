@@ -1,3 +1,7 @@
+## 0.9.121 - 2026-12-02
+
+- Fixed code-block language selector and header buttons bubbling clicks to the editor wrapper (which triggered `focus()` + `scrollIntoView` back to the bottom of the document), replaced the fixed backdrop with an outside-mousedown listener, raised `.code-block-header` stacking above `<pre>`, and guarded `.editor-wrap` `onClick` against interactive controls.
+
 ## 0.9.120 - 2026-12-02
 
 - Preserved editor focus when toggling the top-bar Format panel and stopped click propagation on collapsible-block and code-block fold toggles so toggling doesn't jump scroll to the end.

@@ -481,7 +481,13 @@ export function EditorArea(props: EditorAreaProps) {
           onFocusEnd();
         }
       }}
-      onClick={onFocus}
+      onClick={(event) => {
+        const target = event.target;
+        if (target instanceof Element && target.closest('button, input, textarea, select, [contenteditable="false"]')) {
+          return;
+        }
+        onFocus();
+      }}
       onContextMenu={handleContextMenu}
     >
       <input

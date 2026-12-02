@@ -579,7 +579,10 @@ export default function App() {
   function updateHoveredEditorBlock(target: EventTarget | null) {
     if (!editor) return;
     const excluded =
-      target instanceof HTMLElement && target.closest(".block-insert-anchor, .block-insert-menu, .table-toolbar");
+      target instanceof HTMLElement &&
+      target.closest(
+        ".block-insert-anchor, .block-insert-menu, .table-toolbar, .code-block-header, .code-block-language-menu, .code-block-collapsed-hint, .collapsible-block-chrome, .collapsible-block-menu-wrap"
+      );
     const next = excluded ? -1 : interactiveBlockPosFromDom(editor.view, target instanceof globalThis.Node ? target : null);
     if (hoverPosRef.current === next) return;
     hoverPosRef.current = next;
