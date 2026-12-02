@@ -1,3 +1,7 @@
+## 0.9.116 - 2026-12-02
+
+- Table polish and ergonomics: unified table framing with rounded `.tableWrapper` + `border-style: hidden` inner grid, added dark-theme contrast blending via `--cell-bg`, added an 8×10 hover size picker and header-row toggle in the table builder, grouped format-panel table actions with icons, scoped right-click text alignment to active `CellSelection` ranges, and exported semantic `<colgroup>` and `<thead>` markup in HTML exports.
+
 ## 0.9.115 - 2026-11-22
 
 - Security and dependency pass: patched vulnerable runtime dependencies, upgraded the editor stack to Tiptap 3.35 and KaTeX 0.19, rendered Mermaid diagrams in strict mode, and sanitized callout attributes in HTML exports.
