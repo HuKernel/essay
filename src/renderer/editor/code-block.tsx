@@ -169,7 +169,10 @@ function CodeBlockView({ node, updateAttributes }: NodeViewProps) {
             className="code-block-toggle"
             aria-label={collapsed ? "展开代码" : "折叠代码"}
             aria-expanded={!collapsed}
-            onClick={() => setCollapsed((current) => !current)}
+            onClick={(event) => {
+              event.stopPropagation();
+              setCollapsed((current) => !current);
+            }}
           >
             {collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
             {collapsed ? `展开 (${lineCount} 行)` : "折叠"}
@@ -186,7 +189,10 @@ function CodeBlockView({ node, updateAttributes }: NodeViewProps) {
           type="button"
           className="code-block-collapsed-hint"
           contentEditable={false}
-          onClick={() => setCollapsed(false)}
+          onClick={(event) => {
+            event.stopPropagation();
+            setCollapsed(false);
+          }}
         >
           代码已折叠 · 共 {lineCount} 行 · 点击展开
         </button>

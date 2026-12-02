@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { ArrowLeft, ArrowRight, Menu as MenuIcon, PanelRight, PanelRightClose, Type } from "lucide-react";
 import type { SaveState } from "../constants";
+import { keepEditorFocus } from "./common";
 
 type TopBarProps = {
   saveState: SaveState;
@@ -76,6 +77,7 @@ export function TopBar(props: TopBarProps) {
           title="格式面板（字体、颜色、对齐）"
           aria-label="格式面板"
           aria-pressed={formatOpen}
+          onMouseDown={keepEditorFocus}
           onClick={onToggleFormat}
         >
           <Type size={16} />

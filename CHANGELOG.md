@@ -1,3 +1,7 @@
+## 0.9.120 - 2026-12-02
+
+- Preserved editor focus when toggling the top-bar Format panel and stopped click propagation on collapsible-block and code-block fold toggles so toggling doesn't jump scroll to the end.
+
 ## 0.9.119 - 2026-12-02
 
 - Restored live table row-height dragging during mousemove and added a `.table-cell-scroll` container inside table cells so rows can shrink below tall cell text with clean per-cell vertical scrolling.

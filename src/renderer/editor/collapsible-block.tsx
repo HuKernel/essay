@@ -121,7 +121,10 @@ function CollapsibleBlockView({ editor, getPos, node, selected, updateAttributes
           title={open ? "收起折叠块" : "展开折叠块"}
           aria-label={open ? "收起折叠块" : "展开折叠块"}
           onMouseDown={(event) => event.stopPropagation()}
-          onClick={() => updateAttributes({ open: !open })}
+          onClick={(event) => {
+            event.stopPropagation();
+            updateAttributes({ open: !open });
+          }}
         >
           <ChevronDown size={14} />
         </button>
