@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { InputRule, Node as TiptapNode, mergeAttributes } from "@tiptap/core";
 import { NodeViewContent, NodeViewWrapper, ReactNodeViewRenderer } from "@tiptap/react";
 import type { NodeViewProps } from "@tiptap/react";
@@ -173,6 +174,39 @@ function setCaretAfterDelete(tr: Transaction, prevEnd: number | null, fallbackPo
   tr.setSelection(Selection.near(tr.doc.resolve(near), -1));
 }
 
+export type CollapsibleMenuPlacement = "bottom" | "top";
+
+export type CollapsibleMenuPosition = {
+  left: number;
+  top: number;
+  placement: CollapsibleMenuPlacement;
+};
+
+/** 计算折叠块菜单视口坐标，靠近底部时自动上翻，避免被外层容器或底边遮挡 */
+export function computeCollapsibleMenuPosition(
+  triggerRect: Pick<DOMRect, "top" | "bottom" | "right">,
+  menuSize: { width: number; height: number },
+  viewport: { width: number; height: number },
+  margin = 8,
+  gap = 6
+): CollapsibleMenuPosition {
+  const width = Math.max(menuSize.width, 1);
+  const height = Math.max(menuSize.height, 1);
+  const maxLeft = Math.max(margin, viewport.width - width - margin);
+  const left = Math.max(margin, Math.min(triggerRect.right - width, maxLeft));
+
+  const spaceBelow = viewport.height - triggerRect.bottom - margin;
+  const spaceAbove = triggerRect.top - margin;
+  if (spaceBelow < height + gap && spaceAbove > spaceBelow) {
+    const top = Math.max(margin, triggerRect.top - gap - height);
+    return { left, top, placement: "top" };
+  }
+
+  const maxTop = Math.max(margin, viewport.height - height - margin);
+  const top = Math.max(margin, Math.min(triggerRect.bottom + gap, maxTop));
+  return { left, top, placement: "bottom" };
+}
+
 function stopButtonEvent(event: React.MouseEvent) {
   event.preventDefault();
   event.stopPropagation();
@@ -181,13 +215,21 @@ function stopButtonEvent(event: React.MouseEvent) {
 function CollapsibleBlockView({ editor, getPos, node, selected, updateAttributes }: NodeViewProps) {
   const open = node.attrs.open !== false;
   const [menuOpen, setMenuOpen] = useState(false);
+  const [portalHost, setPortalHost] = useState<HTMLElement | null>(null);
   const menuWrapRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!menuOpen) return;
     const onMouseDown = (event: MouseEvent) => {
       const target = event.target;
-      if (target instanceof globalThis.Node && menuWrapRef.current?.contains(target)) return;
+      if (
+        target instanceof globalThis.Node &&
+        (menuWrapRef.current?.contains(target) || menuRef.current?.contains(target))
+      ) {
+        return;
+      }
       setMenuOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
@@ -200,6 +242,49 @@ function CollapsibleBlockView({ editor, getPos, node, selected, updateAttributes
       document.removeEventListener("keydown", onKeyDown, true);
     };
   }, [menuOpen]);
+
+  useLayoutEffect(() => {
+    if (!menuOpen) return;
+    const triggerEl = triggerRef.current;
+    const menuEl = menuRef.current;
+    if (!triggerEl || !menuEl) return;
+
+    const positionMenu = () => {
+      const triggerRect = triggerEl.getBoundingClientRect();
+      // offsetWidth/offsetHeight 不受 panel-pop 初始 scale(0.985) 形变影响
+      const width = menuEl.offsetWidth || menuEl.getBoundingClientRect().width || 132;
+      const height = menuEl.offsetHeight || menuEl.getBoundingClientRect().height || 108;
+      const next = computeCollapsibleMenuPosition(triggerRect, { width, height }, {
+        width: window.innerWidth,
+        height: window.innerHeight
+      });
+      menuEl.style.left = `${next.left}px`;
+      menuEl.style.top = `${next.top}px`;
+      menuEl.dataset.placement = next.placement;
+      menuEl.style.visibility = "visible";
+    };
+
+    const handleScroll = () => {
+      const editorWrap = triggerEl.closest(".editor-wrap");
+      if (editorWrap) {
+        const wrapRect = editorWrap.getBoundingClientRect();
+        const triggerRect = triggerEl.getBoundingClientRect();
+        if (wrapRect.height > 0 && (triggerRect.bottom <= wrapRect.top || triggerRect.top >= wrapRect.bottom)) {
+          setMenuOpen(false);
+          return;
+        }
+      }
+      positionMenu();
+    };
+
+    positionMenu();
+    window.addEventListener("scroll", handleScroll, { capture: true, passive: true });
+    window.addEventListener("resize", positionMenu, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", handleScroll, true);
+      window.removeEventListener("resize", positionMenu);
+    };
+  }, [menuOpen, open]);
 
   function toggleOpen() {
     setMenuOpen(false);
@@ -228,6 +313,37 @@ function CollapsibleBlockView({ editor, getPos, node, selected, updateAttributes
     }
     editor.chain().focus().deleteRange({ from: pos, to: pos + node.nodeSize }).run();
   }
+
+  const menuElement = menuOpen ? (
+    <div
+      ref={menuRef}
+      className="collapsible-block-menu"
+      role="menu"
+      aria-label="折叠块操作"
+      style={{ visibility: "hidden" }}
+      onMouseDown={stopButtonEvent}
+    >
+      <button type="button" role="menuitem" onMouseDown={stopButtonEvent} onClick={toggleOpen}>
+        {open ? <ChevronsUp size={14} /> : <ChevronsDown size={14} />}
+        {open ? "收起内容" : "展开内容"}
+      </button>
+      <button type="button" role="menuitem" onMouseDown={stopButtonEvent} onClick={unwrapBlock}>
+        <Boxes size={14} />
+        取消折叠
+      </button>
+      <span className="collapsible-block-menu-divider" aria-hidden="true" />
+      <button
+        type="button"
+        role="menuitem"
+        className="collapsible-block-menu-delete"
+        onMouseDown={stopButtonEvent}
+        onClick={deleteBlock}
+      >
+        <Trash2 size={14} />
+        删除
+      </button>
+    </div>
+  ) : null;
 
   return (
     <NodeViewWrapper
@@ -261,6 +377,7 @@ function CollapsibleBlockView({ editor, getPos, node, selected, updateAttributes
       </div>
       <div ref={menuWrapRef} className="collapsible-block-menu-wrap" contentEditable={false}>
         <button
+          ref={triggerRef}
           type="button"
           className={menuOpen ? "collapsible-block-menu-trigger is-open" : "collapsible-block-menu-trigger"}
           aria-label="折叠块操作"
@@ -269,34 +386,16 @@ function CollapsibleBlockView({ editor, getPos, node, selected, updateAttributes
           onMouseDown={stopButtonEvent}
           onClick={(event) => {
             event.stopPropagation();
+            if (!menuOpen && typeof document !== "undefined") {
+              const host = menuWrapRef.current?.closest(".app-shell");
+              setPortalHost(host instanceof HTMLElement ? host : document.body);
+            }
             setMenuOpen((current) => !current);
           }}
         >
           <MoreHorizontal size={14} />
         </button>
-        {menuOpen ? (
-          <div className="collapsible-block-menu" role="menu" onMouseDown={(event) => event.stopPropagation()}>
-            <button type="button" role="menuitem" onMouseDown={stopButtonEvent} onClick={toggleOpen}>
-              {open ? <ChevronsUp size={14} /> : <ChevronsDown size={14} />}
-              {open ? "收起内容" : "展开内容"}
-            </button>
-            <button type="button" role="menuitem" onMouseDown={stopButtonEvent} onClick={unwrapBlock}>
-              <Boxes size={14} />
-              取消折叠
-            </button>
-            <span className="collapsible-block-menu-divider" aria-hidden="true" />
-            <button
-              type="button"
-              role="menuitem"
-              className="collapsible-block-menu-delete"
-              onMouseDown={stopButtonEvent}
-              onClick={deleteBlock}
-            >
-              <Trash2 size={14} />
-              删除
-            </button>
-          </div>
-        ) : null}
+        {menuElement && portalHost ? createPortal(menuElement, portalHost) : null}
       </div>
       <NodeViewContent />
     </NodeViewWrapper>

@@ -1,3 +1,7 @@
+## 0.9.129 - 2026-12-02
+
+- **Collapsible Block Floating Menu Fix**: Portaled `.collapsible-block-menu` to `.app-shell` (`position: fixed; z-index: 260;`) with viewport-aware positioning (`computeCollapsibleMenuPosition`) that flips above the trigger (`data-placement="top"`) near the bottom edge and dismisses on scroll out of view, preventing clipping by outer `.collapsible-block-content` (`overflow: hidden`) and stacking occlusion from nested or sibling collapsible blocks.
+
 ## 0.9.128 - 2026-12-02
 
 - **Optional Uninstall Cache & Data Cleanup**: Added an interactive NSIS uninstall option page (`assets/installer.nsh`) with an unchecked-by-default checkbox allowing users to explicitly remove local app caches (`AppData`, Chromium caches, `LocalAppData\suiji-updater`), settings, startup registry entries, and note data on manual uninstall (safely skipped during app updates and silent installs; custom `dataRoot` folders only delete Suiji's managed `notes`, `backups`, `attachments`, `suiji.db*`, and `settings.json` without touching external files).

@@ -1,10 +1,14 @@
 // @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { describe, expect, it } from "vitest";
-import { Editor } from "@tiptap/react";
+import { Editor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
-import { CollapsibleBlockExtensions } from "../src/renderer/editor/collapsible-block";
+import { CollapsibleBlockExtensions, computeCollapsibleMenuPosition } from "../src/renderer/editor/collapsible-block";
 import { EditorPlaceholder } from "../src/renderer/editor/placeholder";
 import type { JSONContent } from "@tiptap/react";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 function createEditor(content: JSONContent) {
   return new Editor({
@@ -339,5 +343,131 @@ describe("折叠块现代富文本交互", () => {
     const withBlock = createEditor({ type: "doc", content: [block("", true, [para()])] });
     expect(withBlock.view.dom.firstElementChild?.getAttribute("data-placeholder") ?? "").toBe("");
     withBlock.destroy();
+  });
+
+  it("菜单定位在底部空间不足时自动上翻且保持在视口边界内", () => {
+    expect(
+      computeCollapsibleMenuPosition(
+        { top: 120, bottom: 146, right: 600 },
+        { width: 140, height: 112 },
+        { width: 1024, height: 768 }
+      )
+    ).toEqual({
+      left: 460,
+      top: 152,
+      placement: "bottom"
+    });
+
+    expect(
+      computeCollapsibleMenuPosition(
+        { top: 710, bottom: 736, right: 600 },
+        { width: 140, height: 112 },
+        { width: 1024, height: 768 }
+      )
+    ).toEqual({
+      left: 460,
+      top: 592,
+      placement: "top"
+    });
+
+    expect(
+      computeCollapsibleMenuPosition(
+        { top: 40, bottom: 66, right: 80 },
+        { width: 140, height: 112 },
+        { width: 1024, height: 768 }
+      )
+    ).toEqual({
+      left: 8,
+      top: 72,
+      placement: "bottom"
+    });
+  });
+
+  it("嵌套折叠块点击三点菜单会挂载到 .app-shell 顶层弹层，避免被外层裁剪或遮挡", async () => {
+    const host = document.createElement("div");
+    host.className = "app-shell";
+    const wrap = document.createElement("div");
+    wrap.className = "editor-wrap";
+    host.appendChild(wrap);
+    document.body.appendChild(host);
+
+    const editor = createEditor({
+      type: "doc",
+      content: [block("外层", true, [para("前置文字"), block("内层", true, [para("内层正文")])])]
+    });
+
+    const root = createRoot(wrap);
+    await act(async () => {
+      root.render(createElement(EditorContent, { editor }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const triggers = host.querySelectorAll<HTMLButtonElement>(".collapsible-block-menu-trigger");
+    expect(triggers).toHaveLength(2);
+    const innerTrigger = triggers[1];
+
+    await act(async () => {
+      innerTrigger.click();
+      await Promise.resolve();
+    });
+
+    const menu = host.querySelector<HTMLElement>(".collapsible-block-menu");
+    expect(menu).not.toBeNull();
+    expect(menu?.parentElement).toBe(host);
+    expect(wrap.contains(menu!)).toBe(false);
+
+    const actionBtn = Array.from(menu!.querySelectorAll("button")).find((btn) => btn.textContent?.includes("收起内容"));
+    expect(actionBtn).toBeDefined();
+    await act(async () => {
+      actionBtn!.click();
+      await Promise.resolve();
+    });
+
+    const innerJson = editor.getJSON().content?.[0]?.content?.[1]?.content?.[1];
+    expect(innerJson?.attrs?.open).toBe(false);
+    expect(host.querySelector(".collapsible-block-menu")).toBeNull();
+
+    // 重新打开后：点菜单内部保持打开，点外部关闭，按 Escape 也可关闭
+    const outerTrigger = triggers[0];
+    outerTrigger.getBoundingClientRect = () =>
+      ({ top: window.innerHeight - 40, bottom: window.innerHeight - 14, right: 500, left: 474, width: 26, height: 26, x: 474, y: window.innerHeight - 40, toJSON: () => ({}) }) as DOMRect;
+    await act(async () => {
+      outerTrigger.click();
+      await Promise.resolve();
+    });
+    const outerMenu = host.querySelector<HTMLElement>(".collapsible-block-menu");
+    expect(outerMenu).not.toBeNull();
+    expect(outerMenu?.dataset.placement).toBe("top");
+
+    await act(async () => {
+      outerMenu!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(host.querySelector(".collapsible-block-menu")).not.toBeNull();
+
+    await act(async () => {
+      document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(host.querySelector(".collapsible-block-menu")).toBeNull();
+
+    await act(async () => {
+      outerTrigger.click();
+      await Promise.resolve();
+    });
+    expect(host.querySelector(".collapsible-block-menu")).not.toBeNull();
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(host.querySelector(".collapsible-block-menu")).toBeNull();
+
+    await act(async () => {
+      root.unmount();
+      await Promise.resolve();
+    });
+    editor.destroy();
+    host.remove();
   });
 });
