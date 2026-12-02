@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ArchiveRestore, Lock, Trash2 } from "lucide-react";
 import type { BackupEntry, NoteRecord } from "../../shared/types";
 import type { ConfirmDialogState, LinkDialogState } from "../constants";
+import { useDialogFocus } from "../hooks/useDialogFocus";
 import { extractNoteBlocks, formatTime } from "../utils/text";
 
 /* ---------- 链接编辑 ---------- */
@@ -25,9 +26,13 @@ export function LinkDialog({
   onRemove,
   onClose
 }: LinkDialogProps) {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocus(dialogRef);
+
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
       <div
+        ref={dialogRef}
         className="modal link-modal"
         role="dialog"
         aria-modal="true"
@@ -85,9 +90,13 @@ type PromptDialogProps = {
 };
 
 export function PromptDialog({ title, description, value, confirmLabel, onChange, onConfirm, onClose }: PromptDialogProps) {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocus(dialogRef);
+
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
       <div
+        ref={dialogRef}
         className="modal link-modal"
         role="dialog"
         aria-modal="true"
@@ -133,9 +142,13 @@ type HistoryModalProps = {
 };
 
 export function HistoryModal({ entries, status, onRestore, onClose }: HistoryModalProps) {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocus(dialogRef);
+
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
       <div
+        ref={dialogRef}
         className="modal history-modal"
         role="dialog"
         aria-modal="true"
@@ -182,9 +195,13 @@ type ConfirmDialogProps = {
 };
 
 export function ConfirmDialog({ dialog, busy, onClose, onConfirm }: ConfirmDialogProps) {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocus(dialogRef);
+
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
       <div
+        ref={dialogRef}
         className="modal confirm-modal"
         role="alertdialog"
         aria-modal="true"
@@ -234,8 +251,11 @@ export function PrivacyLock({
   onUnlockPinChange,
   onUnlock
 }: PrivacyLockProps) {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocus(dialogRef);
+
   return (
-    <div className="privacy-lock" role="dialog" aria-modal="true">
+    <div ref={dialogRef} className="privacy-lock" role="dialog" aria-modal="true">
       <div className="privacy-panel">
         <Lock size={34} />
         <h2>内容已保护</h2>
@@ -274,6 +294,8 @@ type BlockRefPickerProps = {
 export function BlockRefPicker({ notes, activeNoteId, onPick, onClose }: BlockRefPickerProps) {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<NoteRecord | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocus(dialogRef);
   const candidates = notes.filter(
     (note) =>
       !note.trashedAt &&
@@ -284,6 +306,7 @@ export function BlockRefPicker({ notes, activeNoteId, onPick, onClose }: BlockRe
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
       <div
+        ref={dialogRef}
         className="modal blockref-modal"
         role="dialog"
         aria-modal="true"

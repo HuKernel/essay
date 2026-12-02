@@ -63,6 +63,7 @@ import { toMarkdown } from "../shared/markdown.js";
 import { upgradeCollapsibleContent } from "../shared/content-upgrade.js";
 import { parseEncryptedExportBundle } from "../shared/encrypted-export.js";
 import { ASSET_URL_PREFIX, collectAssetFileNames } from "../shared/note-assets.js";
+import { extractLinkedNoteIds } from "../shared/note-links.js";
 import {
   buildFtsQuery,
   escapeSqlLike,
@@ -977,6 +978,16 @@ function ensureNotesSchema() {
       cover_asset TEXT,
       page_bg TEXT
     );
+    CREATE TABLE IF NOT EXISTS note_links (
+      source_id TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      PRIMARY KEY (source_id, target_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_note_links_target_id ON note_links(target_id);
+    CREATE TABLE IF NOT EXISTS db_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
   `);
   // 旧库的 note_meta 没有 file_path 列，补上（已存在则忽略）
   try {
@@ -1035,6 +1046,48 @@ function upsertNoteInDatabase(note: NoteRecord) {
     note.folder,
     note.plainText
   ]);
+  syncNoteLinksInDatabase(note.id, note.content);
+}
+
+function syncNoteLinksInDatabase(sourceId: string, content: NoteRecord["content"] | undefined) {
+  dbExec("DELETE FROM note_links WHERE source_id = ?", [sourceId]);
+  for (const targetId of extractLinkedNoteIds(content, sourceId)) {
+    dbExec("INSERT OR IGNORE INTO note_links(source_id, target_id) VALUES (?, ?)", [sourceId, targetId]);
+  }
+}
+
+function deleteNoteFromDatabase(id: string) {
+  dbExec("DELETE FROM notes_fts WHERE id = ?", [id]);
+  dbExec("DELETE FROM note_meta WHERE id = ?", [id]);
+  dbExec("DELETE FROM note_links WHERE source_id = ? OR target_id = ?", [id, id]);
+  dbExec("DELETE FROM notes WHERE id = ?", [id]);
+}
+
+function backfillNoteLinksIfNeeded() {
+  const flag = dbRows<{ value: string }>("SELECT value FROM db_meta WHERE key = 'note_links_v1'");
+  if (flag[0]?.value === "1") return;
+  const rows = dbRows<{ id: string; content_json: string }>("SELECT id, content_json FROM notes");
+  dbExec("BEGIN");
+  try {
+    for (const row of rows) {
+      try {
+        const parsed = JSON.parse(row.content_json) as NoteRecord["content"];
+        syncNoteLinksInDatabase(row.id, parsed);
+      } catch {
+        dbExec("DELETE FROM note_links WHERE source_id = ?", [row.id]);
+      }
+    }
+    dbExec("INSERT OR REPLACE INTO db_meta(key, value) VALUES ('note_links_v1', '1')");
+    dbExec("COMMIT");
+    notesDbDirty = true;
+  } catch (error) {
+    try {
+      dbExec("ROLLBACK");
+    } catch {
+      // ignore rollback error
+    }
+    throw error;
+  }
 }
 
 function updateNoteMetaFields(
@@ -1136,6 +1189,7 @@ async function initializeNotesDatabase(settings?: StoredSettings) {
   sqlite3.capi.sqlite3_trace_v2(notesDb.pointer, 0, 0, 0);
   ensureNotesSchema();
   await syncJsonNotesToDatabase();
+  backfillNoteLinksIfNeeded();
   notesDbDirty = true;
   await persistNotesDatabase(effectiveSettings);
 }
@@ -1368,9 +1422,7 @@ async function purgeBlankNotes() {
   );
   if (rows.length === 0) return;
   for (const row of rows) {
-    dbExec("DELETE FROM notes_fts WHERE id = ?", [row.id]);
-    dbExec("DELETE FROM note_meta WHERE id = ?", [row.id]);
-    dbExec("DELETE FROM notes WHERE id = ?", [row.id]);
+    deleteNoteFromDatabase(row.id);
     await fs.rm(notePath(row.id), { force: true }).catch(() => undefined);
   }
   notesDbDirty = true;
@@ -1390,16 +1442,23 @@ async function listNoteSummaries(): Promise<NoteSummary[]> {
   ) as NoteSummary[];
 }
 
-async function listNotes(): Promise<NoteRecord[]> {
+async function queryNotes(whereClause = "", bind: unknown[] = []): Promise<NoteRecord[]> {
   await ensureNotesDatabaseReady();
   const metaMap = loadAllNoteMeta();
-  const notes = dbRows<NoteDbRow>(
-    `SELECT
+  const sql = `SELECT
       id, title, excerpt, tags_json, folder, favorite_at, archived_at, trashed_at,
       pinned_at, content_json, html, plain_text, created_at, updated_at
-    FROM notes`
-  ).map((row) => applyNoteMeta(noteFromDbRow(row), metaMap.get(row.id)));
+    FROM notes${whereClause ? ` ${whereClause}` : ""}`;
+  const notes = dbRows<NoteDbRow>(sql, bind).map((row) => applyNoteMeta(noteFromDbRow(row), metaMap.get(row.id)));
   return sortNotes(notes);
+}
+
+async function listNotes(): Promise<NoteRecord[]> {
+  return queryNotes();
+}
+
+async function listActiveNotes(): Promise<NoteRecord[]> {
+  return queryNotes("WHERE trashed_at IS NULL");
 }
 
 /** 任务提醒只需解析包含 taskItem 的少数笔记；避免 60s 调度器全量反序列化正文。 */
@@ -1514,22 +1573,40 @@ async function listBacklinks(id: string): Promise<BacklinkItem[]> {
   await ensureNotesDatabaseReady();
   assertNoteId(id);
   const active = await readNote(id);
-  const target = `suiji-note://${active.id}`;
-  const titleKey = active.title.trim();
+  const linkedRows = dbRows<{ id: string; title: string }>(
+    `SELECT n.id, n.title
+     FROM note_links l
+     JOIN notes n ON n.id = l.source_id
+     WHERE l.target_id = ?
+       AND n.trashed_at IS NULL
+       AND n.id != ?
+     ORDER BY n.updated_at DESC`,
+    [active.id, active.id]
+  );
+
   const items: BacklinkItem[] = [];
-  for (const note of await listNotes()) {
-    if (note.trashedAt || note.id === active.id) continue;
-    let linked = false;
-    const walk = (node: NoteRecord["content"]) => {
-      if ((node.marks ?? []).some((mark) => mark.type === "link" && mark.attrs?.href === target)) linked = true;
-      if (node.type === "blockRef" && node.attrs?.refNoteId === active.id) linked = true;
-      if (node.type === "pageLink" && node.attrs?.noteId === active.id) linked = true;
-      (node.content ?? []).forEach(walk);
-    };
-    (note.content.content ?? []).forEach(walk);
-    const unlinked = !linked && titleKey.length > 0 && note.plainText.includes(titleKey);
-    if (linked) items.push({ id: note.id, title: note.title || "未命名记录", kind: "linked" });
-    else if (unlinked) items.push({ id: note.id, title: note.title || "未命名记录", kind: "unlinked" });
+  const linkedIds = new Set<string>();
+  for (const row of linkedRows) {
+    if (linkedIds.has(row.id)) continue;
+    linkedIds.add(row.id);
+    items.push({ id: row.id, title: row.title || "未命名记录", kind: "linked" });
+  }
+
+  const titleKey = active.title.trim();
+  if (titleKey.length > 0) {
+    const mentionRows = dbRows<{ id: string; title: string }>(
+      `SELECT id, title
+       FROM notes
+       WHERE trashed_at IS NULL
+         AND id != ?
+         AND plain_text LIKE ? ESCAPE '\\'
+       ORDER BY updated_at DESC`,
+      [active.id, `%${escapeSqlLike(titleKey)}%`]
+    );
+    for (const row of mentionRows) {
+      if (linkedIds.has(row.id)) continue;
+      items.push({ id: row.id, title: row.title || "未命名记录", kind: "unlinked" });
+    }
   }
   return items;
 }
@@ -2057,7 +2134,7 @@ async function batchExportNotes(
   if (warning.response === warningOptions.cancelId) return null;
 
   const encrypted = canEncrypt && warning.response === 1;
-  const notes = (await listNotes()).filter((note) => !note.trashedAt);
+  const notes = await listActiveNotes();
 
   if (encrypted) {
     const verifiedPin = resolveVerifiedPin(settings, payload.currentPrivacyPin, activePrivacyPin);
@@ -2191,9 +2268,7 @@ async function restoreNote(id: string): Promise<NoteRecord> {
 async function purgeNote(id: string) {
   const note = await readNote(id).catch(() => null);
   await backupExistingNote(id, "purged");
-  dbExec("DELETE FROM notes_fts WHERE id = ?", [id]);
-  dbExec("DELETE FROM note_meta WHERE id = ?", [id]);
-  dbExec("DELETE FROM notes WHERE id = ?", [id]);
+  deleteNoteFromDatabase(id);
   await fs.rm(notePath(id), { force: true }).catch(() => undefined);
   notesDbDirty = true;
   await persistNotesDatabase();
@@ -2247,9 +2322,7 @@ async function emptyTrash(): Promise<number> {
     } catch {
       // ignore
     }
-    dbExec("DELETE FROM notes_fts WHERE id = ?", [row.id]);
-    dbExec("DELETE FROM note_meta WHERE id = ?", [row.id]);
-    dbExec("DELETE FROM notes WHERE id = ?", [row.id]);
+    deleteNoteFromDatabase(row.id);
     await fs.rm(notePath(row.id), { force: true }).catch(() => undefined);
   }
   notesDbDirty = true;
@@ -2332,7 +2405,8 @@ async function purgeExpiredTrash() {
   const days = settings.trashRetentionDays;
   if (!days || days <= 0) return;
   const cutoff = Date.now() - days * 86_400_000;
-  const expired = (await listNotes()).filter((note) => note.trashedAt && Date.parse(note.trashedAt) < cutoff);
+  const trashed = await queryNotes("WHERE trashed_at IS NOT NULL");
+  const expired = trashed.filter((note) => note.trashedAt && Date.parse(note.trashedAt) < cutoff);
   for (const note of expired) {
     await purgeNote(note.id);
   }
@@ -2855,7 +2929,8 @@ function registerIpc() {
     const to = coerceString(rawTo, "", 100).trim();
     if (!from || !to || from === to) return 0;
     let changed = 0;
-    for (const note of await listNotes()) {
+    const candidates = await queryNotes("WHERE tags_json LIKE ? ESCAPE '\\'", [`%${escapeSqlLike(from)}%`]);
+    for (const note of candidates) {
       if (!note.tags.includes(from)) continue;
       // Set 去重：目标标签已存在时自然合并
       const tags = Array.from(new Set(note.tags.map((tag) => (tag === from ? to : tag))));

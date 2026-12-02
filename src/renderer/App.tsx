@@ -26,6 +26,7 @@ import { findMatchesInDoc } from "./utils/find";
 import { MathExtensions } from "./math-extension";
 import { removeNoteMetadata, type NoteMetadataKind } from "../shared/note-metadata";
 import { hasMarkdownFence, looksLikeMarkdown, markdownToDoc } from "../shared/markdown-doc";
+import { matchRendererShortcut, SHORTCUT_HINTS } from "../shared/shortcuts";
 import type { AppSettings, BackupEntry, BatchExportFormat, NoteRecord, NoteSummary, StorageStats } from "../shared/types";
 import {
   DEFAULT_APP_SETTINGS,
@@ -1024,55 +1025,58 @@ export default function App() {
         }
       }
 
-      if (code === "KeyF" && event.shiftKey) {
-        event.preventDefault();
-        toggleFocusMode();
-        return;
-      }
-      if (code === "KeyT" && !event.shiftKey) {
-        event.preventDefault();
-        void openNewTab();
-      }
-      if (code === "KeyW") {
-        event.preventDefault();
-        closeTab(activeTabIndex);
-      }
-      if (code === "Tab") {
-        event.preventDefault();
-        if (tabs.length > 1) selectTab((activeTabIndex + 1) % tabs.length);
-      }
-      if (code === "KeyF") {
-        event.preventDefault();
-        openFindPanel(false);
-      }
-      if (code === "KeyH" && !event.shiftKey) {
-        event.preventDefault();
-        openFindPanel(true);
-      }
-      if (code === "KeyE" && event.shiftKey) {
-        event.preventDefault();
-        insertMathBlock();
-      }
-      if (code === "KeyK") {
-        event.preventDefault();
-        // 面板文档承诺的「Ctrl+K（选中文字）插入链接」：编辑器内有选区时开链接弹窗，否则开关命令面板
-        if (editor?.isFocused && !editor.state.selection.empty) {
-          handleLink();
-        } else {
+      const action = matchRendererShortcut(code, event.shiftKey);
+      if (!action) return;
+      switch (action) {
+        case "focusMode":
+          event.preventDefault();
+          toggleFocusMode();
+          return;
+        case "newTab":
+          event.preventDefault();
+          void openNewTab();
+          return;
+        case "closeTab":
+          event.preventDefault();
+          closeTab(activeTabIndex);
+          return;
+        case "nextTab":
+          event.preventDefault();
+          if (tabs.length > 1) selectTab((activeTabIndex + 1) % tabs.length);
+          return;
+        case "find":
+          event.preventDefault();
+          openFindPanel(false);
+          return;
+        case "replace":
+          event.preventDefault();
+          openFindPanel(true);
+          return;
+        case "mathBlock":
+          event.preventDefault();
+          insertMathBlock();
+          return;
+        case "linkOrPalette":
+          event.preventDefault();
+          // 面板文档承诺的「Ctrl+K（选中文字）插入链接」：编辑器内有选区时开链接弹窗，否则开关命令面板
+          if (editor?.isFocused && !editor.state.selection.empty) {
+            handleLink();
+          } else {
+            setPalette((current) => (current ? null : "all"));
+          }
+          return;
+        case "palette":
+          event.preventDefault();
           setPalette((current) => (current ? null : "all"));
-        }
-      }
-      if (code === "KeyP") {
-        event.preventDefault();
-        setPalette((current) => (current ? null : "all"));
-      }
-      if (code === "KeyO") {
-        event.preventDefault();
-        setPalette("notes");
-      }
-      if (code === "Comma") {
-        event.preventDefault();
-        openSettings();
+          return;
+        case "quickJump":
+          event.preventDefault();
+          setPalette("notes");
+          return;
+        case "settings":
+          event.preventDefault();
+          openSettings();
+          return;
       }
     }
 
@@ -2029,13 +2033,19 @@ export default function App() {
   const paletteItems = useMemo<CommandPaletteItem[]>(() => {
     if (!paletteOpen) return [];
     const commands: CommandPaletteItem[] = [
-      { id: "new", kind: "command", label: "新建记录", hint: "Ctrl+N", run: () => void handleCreate() },
-      { id: "find", kind: "command", label: "文档内查找", hint: "Ctrl+F", run: () => openFindPanel(false) },
+      { id: "new", kind: "command", label: "新建记录", hint: SHORTCUT_HINTS.newNote, run: () => void handleCreate() },
+      { id: "new-tab", kind: "command", label: "新建标签页", hint: SHORTCUT_HINTS.newTab, run: () => void openNewTab() },
+      { id: "find", kind: "command", label: "文档内查找", hint: SHORTCUT_HINTS.find, run: () => openFindPanel(false) },
+      { id: "replace", kind: "command", label: "查找并替换", hint: SHORTCUT_HINTS.replace, run: () => openFindPanel(true) },
       { id: "theme", kind: "command", label: settings?.theme === "dark" ? "切换到浅色模式" : "切换到深色模式", run: () => void toggleTheme() },
+      { id: "sidebar", kind: "command", label: sidebarCollapsed ? "展开侧边栏" : "收起侧边栏", run: () => setSidebarCollapsed((c) => !c) },
+      { id: "info-panel", kind: "command", label: infoPanelOpen ? "关闭信息与反向链接面板" : "打开信息与反向链接面板", run: () => setInfoPanelOpen((c) => !c) },
       { id: "history", kind: "command", label: "当前记录的历史版本", run: () => void handleOpenHistory() },
-      { id: "settings", kind: "command", label: "打开设置", hint: "Ctrl+,", run: () => openSettings() },
-      { id: "focus", kind: "command", label: focusMode ? "退出专注模式" : "进入专注模式", hint: "Ctrl+Shift+F", run: () => toggleFocusMode() },
-      { id: "shortcuts", kind: "command", label: "快捷键总览", hint: "Ctrl+/", run: () => setShortcutsOpen(true) },
+      { id: "export-md", kind: "command", label: "导出当前记录为 Markdown", run: () => void handleExport("md") },
+      { id: "export-pdf", kind: "command", label: "导出当前记录为 PDF", run: () => void handleExport("pdf") },
+      { id: "settings", kind: "command", label: "打开设置", hint: SHORTCUT_HINTS.settings, run: () => openSettings() },
+      { id: "focus", kind: "command", label: focusMode ? "退出专注模式" : "进入专注模式", hint: SHORTCUT_HINTS.focusMode, run: () => toggleFocusMode() },
+      { id: "shortcuts", kind: "command", label: "快捷键总览", hint: SHORTCUT_HINTS.shortcuts, run: () => setShortcutsOpen(true) },
       { id: "daily", kind: "command", label: "每日笔记（打开/创建今日）", run: () => void openDailyNote() }
     ];
     const views: CommandPaletteItem[] = (
@@ -2069,7 +2079,7 @@ export default function App() {
       }));
     return [...commands, ...views, ...templateItems, ...noteItems];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [paletteOpen, notes, settings?.theme, focusMode, noteItems]);
+  }, [paletteOpen, notes, settings?.theme, focusMode, sidebarCollapsed, infoPanelOpen, noteItems]);
 
   async function handleExport(format: ExportFormat) {
     await saveActive({ skipClean: true });

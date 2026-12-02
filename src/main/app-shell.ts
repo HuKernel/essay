@@ -1,4 +1,5 @@
 import type { MenuItemConstructorOptions } from "electron";
+import { MENU_ACCELERATORS } from "../shared/shortcuts.js";
 import type { AppSettings, BatchExportFormat, ExportPayload, NoteRecord } from "../shared/types.js";
 
 type MenuChannel =
@@ -45,12 +46,12 @@ export function buildApplicationMenuTemplate(callbacks: ShellCallbacks): MenuIte
       submenu: [
         {
           label: "新建记录",
-          accelerator: "CommandOrControl+N",
+          accelerator: MENU_ACCELERATORS.newNote,
           click: () => callbacks.sendMenu("menu:new-note")
         },
         {
           label: "保存",
-          accelerator: "CommandOrControl+S",
+          accelerator: MENU_ACCELERATORS.save,
           click: () => callbacks.sendMenu("menu:save")
         },
         {
@@ -77,7 +78,7 @@ export function buildApplicationMenuTemplate(callbacks: ShellCallbacks): MenuIte
         },
         {
           label: "退出",
-          accelerator: "CommandOrControl+Q",
+          accelerator: MENU_ACCELERATORS.quit,
           click: callbacks.appQuit
         }
       ]
@@ -90,12 +91,12 @@ export function buildApplicationMenuTemplate(callbacks: ShellCallbacks): MenuIte
         { type: "separator" },
         {
           label: "查找",
-          accelerator: "CommandOrControl+F",
+          accelerator: MENU_ACCELERATORS.find,
           click: () => callbacks.sendMenu("menu:find")
         },
         {
           label: "替换",
-          accelerator: "CommandOrControl+H",
+          accelerator: MENU_ACCELERATORS.replace,
           click: () => callbacks.sendMenu("menu:replace")
         },
         { type: "separator" },
@@ -134,7 +135,7 @@ export function buildApplicationMenuTemplate(callbacks: ShellCallbacks): MenuIte
         {
           // 快捷键总览面板的唯一激活源：accelerator 截获 Ctrl+/，渲染层不再自行监听该键
           label: "快捷键总览",
-          accelerator: "CommandOrControl+/",
+          accelerator: MENU_ACCELERATORS.shortcuts,
           click: () => callbacks.sendMenu("menu:shortcuts")
         },
         {

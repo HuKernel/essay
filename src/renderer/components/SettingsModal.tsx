@@ -1,5 +1,7 @@
+import { useRef } from "react";
 import { Download, Folder, FolderOpen, Lock, Trash2, Upload } from "lucide-react";
 import type { AppSettings, StorageStats } from "../../shared/types";
+import { useDialogFocus } from "../hooks/useDialogFocus";
 
 export function formatStorageBytes(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
@@ -64,9 +66,13 @@ export function SettingsModal(props: SettingsModalProps) {
     onSave
   } = props;
 
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocus(dialogRef);
+
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
       <div
+        ref={dialogRef}
         className="modal settings-modal"
         role="dialog"
         aria-modal="true"

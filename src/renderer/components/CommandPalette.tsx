@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FileText, Terminal } from "lucide-react";
+import { useDialogFocus } from "../hooks/useDialogFocus";
+import { filterCommandItems } from "../utils/command-search";
 
 export type CommandPaletteItem = {
   id: string;
@@ -19,21 +21,16 @@ type CommandPaletteProps = {
 export function CommandPalette({ items, mode = "all", onClose }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     inputRef.current?.focus();
   }, []);
+  useDialogFocus(dialogRef);
 
-  const filtered = useMemo(() => {
-    const keyword = query.trim().toLowerCase();
-    if (!keyword) return items.slice(0, 50);
-    return items.filter((item) => item.label.toLowerCase().includes(keyword)).slice(0, 50);
-  }, [items, query]);
-
-  useEffect(() => {
-    setActiveIndex(0);
-  }, [query]);
+  const filtered = useMemo(() => filterCommandItems(items, query, 50), [items, query]);
+  const selectedIndex = Math.min(activeIndex, Math.max(filtered.length - 1, 0));
 
   function pick(item: CommandPaletteItem | undefined) {
     if (!item) return;
@@ -44,13 +41,13 @@ export function CommandPalette({ items, mode = "all", onClose }: CommandPaletteP
   function onKeyDown(event: React.KeyboardEvent) {
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      setActiveIndex((current) => Math.min(current + 1, filtered.length - 1));
+      setActiveIndex(Math.min(selectedIndex + 1, Math.max(filtered.length - 1, 0)));
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      setActiveIndex((current) => Math.max(current - 1, 0));
+      setActiveIndex(Math.max(selectedIndex - 1, 0));
     } else if (event.key === "Enter") {
       event.preventDefault();
-      pick(filtered[activeIndex]);
+      pick(filtered[selectedIndex]);
     } else if (event.key === "Escape") {
       event.preventDefault();
       onClose();
@@ -60,6 +57,7 @@ export function CommandPalette({ items, mode = "all", onClose }: CommandPaletteP
   return (
     <div className="modal-backdrop command-palette-backdrop" role="presentation" onMouseDown={onClose}>
       <div
+        ref={dialogRef}
         className="command-palette"
         role="dialog"
         aria-modal="true"
@@ -69,9 +67,12 @@ export function CommandPalette({ items, mode = "all", onClose }: CommandPaletteP
         <input
           ref={inputRef}
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setActiveIndex(0);
+          }}
           onKeyDown={onKeyDown}
-          placeholder={mode === "notes" ? "搜索记录..." : "搜索记录或输入命令..."}
+          placeholder={mode === "notes" ? "搜索记录或输入拼音首字母..." : "搜索记录、拼音首字母或命令..."}
           aria-label={mode === "notes" ? "搜索记录" : "搜索记录或命令"}
         />
         <div className="command-palette-list" role="listbox">
@@ -85,8 +86,8 @@ export function CommandPalette({ items, mode = "all", onClose }: CommandPaletteP
                 key={`${item.kind}-${item.id}`}
                 type="button"
                 role="option"
-                aria-selected={index === activeIndex}
-                className={index === activeIndex ? "command-palette-item is-active" : "command-palette-item"}
+                aria-selected={index === selectedIndex}
+                className={index === selectedIndex ? "command-palette-item is-active" : "command-palette-item"}
                 onMouseEnter={() => setActiveIndex(index)}
                 onClick={() => pick(item)}
               >

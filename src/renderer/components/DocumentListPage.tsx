@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
   ArchiveRestore,
@@ -56,6 +56,8 @@ const VIEW_TITLES: Partial<Record<ViewMode, string>> = {
 };
 
 const WEEKDAY_LABELS = ["日", "一", "二", "三", "四", "五", "六"];
+const INITIAL_LIST_BATCH = 60;
+const LIST_BATCH_STEP = 60;
 
 function dayKeyOf(value: string | Date) {
   const date = typeof value === "string" ? new Date(value) : value;
@@ -97,34 +99,68 @@ export function DocumentListPage(props: DocumentListPageProps) {
   const [calendarDay, setCalendarDay] = useState<string | null>(() => dayKeyOf(new Date()));
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [visibleLimit, setVisibleLimit] = useState(INITIAL_LIST_BATCH);
   const [lastSelectionScope, setLastSelectionScope] = useState(selectionScope);
   if (lastSelectionScope !== selectionScope) {
     setLastSelectionScope(selectionScope);
     setSelectionMode(false);
     setSelectedIds([]);
+    setVisibleLimit(INITIAL_LIST_BATCH);
   }
   const visibleSelectedIds = retainVisibleNoteIds(selectedIds, filteredNotes);
 
-  const notesByDay = new Map<string, number>();
-  for (const note of filteredNotes) {
-    const key = dayKeyOf(note.updatedAt);
-    notesByDay.set(key, (notesByDay.get(key) ?? 0) + 1);
-  }
-  const monthPrefix = `${calendarMonth.getFullYear()}-${`${calendarMonth.getMonth() + 1}`.padStart(2, "0")}-`;
-  const calendarCells: Array<{ day: number; key: string; count: number } | null> = [
-    ...Array.from({ length: calendarMonth.getDay() }, () => null),
-    ...Array.from({ length: new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() + 1, 0).getDate() }, (_, index) => {
-      const day = index + 1;
-      const key = `${monthPrefix}${`${day}`.padStart(2, "0")}`;
-      return { day, key, count: notesByDay.get(key) ?? 0 };
-    })
-  ];
+  const { calendarCells, dayNotes } = useMemo(() => {
+    if (viewMode !== "calendar") {
+      return {
+        calendarCells: [] as Array<{ day: number; key: string; count: number } | null>,
+        dayNotes: [] as NoteRecord[]
+      };
+    }
+    const notesByDay = new Map<string, number>();
+    for (const note of filteredNotes) {
+      const key = dayKeyOf(note.updatedAt);
+      notesByDay.set(key, (notesByDay.get(key) ?? 0) + 1);
+    }
+    const monthPrefix = `${calendarMonth.getFullYear()}-${`${calendarMonth.getMonth() + 1}`.padStart(2, "0")}-`;
+    const cells: Array<{ day: number; key: string; count: number } | null> = [
+      ...Array.from({ length: calendarMonth.getDay() }, () => null),
+      ...Array.from({ length: new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() + 1, 0).getDate() }, (_, index) => {
+        const day = index + 1;
+        const key = `${monthPrefix}${`${day}`.padStart(2, "0")}`;
+        return { day, key, count: notesByDay.get(key) ?? 0 };
+      })
+    ];
+    const selectedDayNotes = calendarDay
+      ? filteredNotes
+          .filter((note) => dayKeyOf(note.updatedAt) === calendarDay)
+          .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+      : [];
+    return { calendarCells: cells, dayNotes: selectedDayNotes };
+  }, [viewMode, filteredNotes, calendarMonth, calendarDay]);
+
+  const totalListItems = viewMode === "tasks" ? openTasks.length : viewMode === "calendar" ? 0 : filteredNotes.length;
+  const hasMoreItems = visibleLimit < totalListItems;
+  const displayedTasks = useMemo(() => openTasks.slice(0, visibleLimit), [openTasks, visibleLimit]);
+  const displayedNotes = useMemo(() => filteredNotes.slice(0, visibleLimit), [filteredNotes, visibleLimit]);
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!hasMoreItems) return;
+    const node = loadMoreRef.current;
+    if (!node || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisibleLimit((current) => current + LIST_BATCH_STEP);
+        }
+      },
+      { rootMargin: "240px 0px" }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [hasMoreItems, visibleLimit, totalListItems]);
+
   const todayKey = dayKeyOf(new Date());
-  const dayNotes = calendarDay
-    ? filteredNotes
-        .filter((note) => dayKeyOf(note.updatedAt) === calendarDay)
-        .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
-    : [];
 
   const emptyText = hasFilter ? "没有匹配的记录" : "这里还没有记录";
 
@@ -304,7 +340,7 @@ export function DocumentListPage(props: DocumentListPageProps) {
           {openTasks.length === 0 ? (
             <p className="doc-list-empty">没有未完成的待办事项</p>
           ) : (
-            openTasks.map((task, index) => (
+            displayedTasks.map((task, index) => (
               <div key={`${task.noteId}-${index}`} className="note-item is-task">
                 <div className="note-item-header">
                   <span className="note-title">
@@ -331,7 +367,7 @@ export function DocumentListPage(props: DocumentListPageProps) {
           {filteredNotes.length === 0 ? (
             <p className="doc-list-empty">{emptyText}</p>
           ) : (
-            filteredNotes.map((note) => {
+            displayedNotes.map((note) => {
               const isSelected = selectionMode && visibleSelectedIds.includes(note.id);
               return (
               <div
@@ -495,6 +531,13 @@ export function DocumentListPage(props: DocumentListPageProps) {
           )}
         </div>
       )}
+      {hasMoreItems ? (
+        <div ref={loadMoreRef} className="doc-list-load-more">
+          <button type="button" onClick={() => setVisibleLimit((current) => current + LIST_BATCH_STEP)}>
+            加载更多（剩余 {totalListItems - visibleLimit} 条）
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }
