@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useEditor } from "@tiptap/react";
 import type { JSONContent } from "@tiptap/react";
 import { TextSelection } from "@tiptap/pm/state";
@@ -26,8 +26,8 @@ import { findMatchesInDoc } from "./utils/find";
 import { MathExtensions } from "./math-extension";
 import { removeNoteMetadata, type NoteMetadataKind } from "../shared/note-metadata";
 import { hasMarkdownFence, looksLikeMarkdown, markdownToDoc } from "../shared/markdown-doc";
-import { matchRendererShortcut, SHORTCUT_HINTS } from "../shared/shortcuts";
-import type { AppSettings, BackupEntry, BatchExportFormat, NoteRecord, NoteSummary, StorageStats } from "../shared/types";
+import { SHORTCUT_HINTS } from "../shared/shortcuts";
+import type { AppSettings, BackupEntry, BatchExportFormat, NoteRecord, NoteSummary } from "../shared/types";
 import {
   DEFAULT_APP_SETTINGS,
   FONT_PRESETS,
@@ -46,10 +46,8 @@ import {
   buildPlainTextBlocks,
   collectOpenTasks,
   collectPlainImageSrcsFromHtml,
-  describeRestoreFailures,
   extractOutline,
   findScrollParent,
-  formatHotkeyEvent,
   getContentPlainText,
   getCurrentFontPresetId,
   isBlankNote,
@@ -83,11 +81,21 @@ import { TopBar } from "./components/TopBar";
 import { FindPanel } from "./components/FindPanel";
 import { FormatPanel } from "./components/FormatPanel";
 import { EditorArea } from "./components/EditorArea";
-import { formatStorageBytes, SettingsModal } from "./components/SettingsModal";
-import { CommandPalette, type CommandPaletteItem } from "./components/CommandPalette";
-import { ShortcutsModal } from "./components/ShortcutsModal";
+import type { CommandPaletteItem } from "./components/CommandPalette";
 import { TabBar } from "./components/TabBar";
 import { ConfirmDialog, HistoryModal, LinkDialog, PrivacyLock, PromptDialog, BlockRefPicker } from "./components/Modals";
+import { useWindowKeybindings } from "./hooks/useWindowKeybindings";
+import { useSettingsAndBackup } from "./hooks/useSettingsAndBackup";
+
+const CommandPalette = lazy(() =>
+  import("./components/CommandPalette").then((module) => ({ default: module.CommandPalette }))
+);
+const SettingsModal = lazy(() =>
+  import("./components/SettingsModal").then((module) => ({ default: module.SettingsModal }))
+);
+const ShortcutsModal = lazy(() =>
+  import("./components/ShortcutsModal").then((module) => ({ default: module.ShortcutsModal }))
+);
 
 type ActiveEditor = NonNullable<ReturnType<typeof useEditor>>;
 
@@ -145,9 +153,6 @@ export default function App() {
   const [viewMode, setViewMode] = useState<ViewMode>("active");
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [settings, setSettings] = useState<AppSettings | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [hotkeyDraft, setHotkeyDraft] = useState("");
-  const [hotkeyStatus, setHotkeyStatus] = useState("");
   const [isCompactViewport, setIsCompactViewport] = useState(() => window.innerWidth < 980);
   // 桌面(≥1280) 260px 全侧栏；平板(980-1279) 80px 图标栏；手机(<980) 隐藏浮层
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => window.innerWidth < 1280);
@@ -157,10 +162,6 @@ export default function App() {
   // 中心区三态：工作空间主页 / 文档列表 / 阅读器（侧栏只负责导航）
   const [centerView, setCenterView] = useState<"home" | "list" | "reader">("reader");
   const [privacyLocked, setPrivacyLocked] = useState(false);
-  const [currentPrivacyPinDraft, setCurrentPrivacyPinDraft] = useState("");
-  const [privacyPinDraft, setPrivacyPinDraft] = useState("");
-  const [clearPrivacyPin, setClearPrivacyPin] = useState(false);
-  const [settingsSaving, setSettingsSaving] = useState(false);
   const [unlockPin, setUnlockPin] = useState("");
   const [unlockError, setUnlockError] = useState("");
   const [unlockBusy, setUnlockBusy] = useState(false);
@@ -175,8 +176,6 @@ export default function App() {
   const [findRegex, setFindRegex] = useState(false);
   const [ftsMatchedIds, setFtsMatchedIds] = useState<string[] | null>(null);
   const [searchSnippets, setSearchSnippets] = useState<Record<string, string>>({});
-  const [dataActionStatus, setDataActionStatus] = useState("");
-  const [storageStats, setStorageStats] = useState<StorageStats | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyEntries, setHistoryEntries] = useState<BackupEntry[]>([]);
   const [historyStatus, setHistoryStatus] = useState("");
@@ -329,8 +328,8 @@ export default function App() {
   const hoverPosRef = useRef(-1);
   const anchorPosRef = useRef(-1);
   const outlineTimerRef = useRef<number | null>(null);
-  const settingsSnapshotRef = useRef<AppSettings | null>(null);
   const settingsRef = useRef<AppSettings | null>(null);
+  const saveActiveRef = useRef<(options?: { skipClean?: boolean }) => Promise<unknown>>(async () => undefined);
   const editorUiSigRef = useRef("");
   const [, setEditorUiTick] = useState(0);
   const activeIdRef = useRef("");
@@ -342,6 +341,66 @@ export default function App() {
   const toastTimerRef = useRef<number | null>(null);
   const selectNoteRef = useRef<(id: string) => void>(() => {});
   const pendingBlockScrollRef = useRef<{ text: string } | null>(null);
+
+  const {
+    settingsOpen,
+    hotkeyDraft,
+    setHotkeyDraft,
+    hotkeyStatus,
+    setHotkeyStatus,
+    currentPrivacyPinDraft,
+    setCurrentPrivacyPinDraft,
+    privacyPinDraft,
+    setPrivacyPinDraft,
+    clearPrivacyPin,
+    setClearPrivacyPin,
+    settingsSaving,
+    dataActionStatus,
+    setDataActionStatus,
+    storageStats,
+    openSettings,
+    closeSettings,
+    handleHotkeyRecord,
+    handleSettingsSave,
+    handleBackupAllNotes,
+    handleEncryptedBackupAllNotes,
+    handleRestoreNotesBackup,
+    handleImportEncryptedExport,
+    handleImportMarkdown,
+    handleCleanupOrphanAssets,
+    handleOpenDataFolder,
+    handleChangeDataFolder
+  } = useSettingsAndBackup({
+    settings,
+    setSettings,
+    settingsRef,
+    saveActive: (options) => saveActiveRef.current(options),
+    reloadNotes,
+    reloadNotesAfterExternalImport,
+    onImportedMarkdownNotes: (loaded, importedId) => {
+      setNotes(loaded);
+      setActiveId(importedId);
+      setViewMode("active");
+    },
+    onDataFolderLocked: () => {
+      setNotes([]);
+      setActiveId("");
+      setPrivacyLocked(true);
+      setViewMode("active");
+      setSelectedFolder("");
+      setSelectedTag("");
+    },
+    onDataFolderUnlocked: (createdFirst) => {
+      if (createdFirst) {
+        setNotes([createdFirst]);
+        setActiveId(createdFirst.id);
+      }
+      setViewMode("active");
+      setSelectedFolder("");
+      setSelectedTag("");
+    },
+    onRequireUnlock: () => setPrivacyLocked(true)
+  });
 
   const activeNote = useMemo(() => notes.find((note) => note.id === activeId) ?? null, [activeId, notes]);
   const activeContentLoaded = Boolean(activeNote && loadedNoteIds.has(activeNote.id));
@@ -733,7 +792,7 @@ export default function App() {
     setLoadedNoteIds(nextLoadedIds);
     setActiveId((current) => current || nextNotes[0]?.id || "");
     setPrivacyLocked(false);
-  }, []);
+  }, [setHotkeyDraft]);
 
   useEffect(() => {
     void loadNotes();
@@ -997,137 +1056,39 @@ export default function App() {
     };
   }, []);
 
-  useEffect(() => {
-    function onKeyDown(event: KeyboardEvent) {
-      if (!event.ctrlKey && !event.metaKey) return;
-      // 诊断用：记录应用实际收到的 Ctrl 组合键（渲染层 console 会被主进程转写进调试日志），
-      // 若按键被输入法/全局热键吞掉，日志里会直接缺失对应条目
-      console.log(`[keys] code=${event.code} key=${event.key} composing=${event.isComposing} prevented=${event.defaultPrevented}`);
-      // 已被编辑器（如 Ctrl+K 插入链接）处理的按键不再重复响应，避免面板误开
-      if (event.defaultPrevented) return;
-      // 中文输入法（如微软拼音）会把字母键的 key 上报为 "Process"、标点变全角，
-      // 按 event.key 字符匹配的快捷键会全部失灵，因此统一按物理键位（event.code）匹配
-      const code = event.code;
-
-      // TipTap 自带的 Ctrl+B/I/U/E 等快捷键在 IME 下同样收不到合法 key，编辑器内按物理键位兜底
-      if (editor?.isFocused) {
-        let handled = true;
-        if (code === "KeyB" && !event.shiftKey) editor.chain().focus().toggleBold().run();
-        else if (code === "KeyI" && !event.shiftKey) editor.chain().focus().toggleItalic().run();
-        else if (code === "KeyU" && !event.shiftKey) editor.chain().focus().toggleUnderline().run();
-        else if (code === "KeyE" && !event.shiftKey) editor.chain().focus().toggleCode().run();
-        else if (code === "KeyX" && event.shiftKey) editor.chain().focus().toggleStrike().run();
-        else if (code === "KeyH" && event.shiftKey) editor.chain().focus().toggleHighlight().run();
-        else handled = false;
-        if (handled) {
-          event.preventDefault();
-          return;
-        }
-      }
-
-      const action = matchRendererShortcut(code, event.shiftKey);
-      if (!action) return;
-      switch (action) {
-        case "focusMode":
-          event.preventDefault();
-          toggleFocusMode();
-          return;
-        case "newTab":
-          event.preventDefault();
-          void openNewTab();
-          return;
-        case "closeTab":
-          event.preventDefault();
-          closeTab(activeTabIndex);
-          return;
-        case "nextTab":
-          event.preventDefault();
-          if (tabs.length > 1) selectTab((activeTabIndex + 1) % tabs.length);
-          return;
-        case "find":
-          event.preventDefault();
-          openFindPanel(false);
-          return;
-        case "replace":
-          event.preventDefault();
-          openFindPanel(true);
-          return;
-        case "mathBlock":
-          event.preventDefault();
-          insertMathBlock();
-          return;
-        case "linkOrPalette":
-          event.preventDefault();
-          // 面板文档承诺的「Ctrl+K（选中文字）插入链接」：编辑器内有选区时开链接弹窗，否则开关命令面板
-          if (editor?.isFocused && !editor.state.selection.empty) {
-            handleLink();
-          } else {
-            setPalette((current) => (current ? null : "all"));
-          }
-          return;
-        case "palette":
-          event.preventDefault();
-          setPalette((current) => (current ? null : "all"));
-          return;
-        case "quickJump":
-          event.preventDefault();
-          setPalette("notes");
-          return;
-        case "settings":
-          event.preventDefault();
-          openSettings();
-          return;
-      }
-    }
-
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  });
-
-  // Esc 按层级关闭最上层弹窗
-  useEffect(() => {
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key !== "Escape") return;
-      // 快捷键面板恒在最上层，Esc 先关它
-      if (shortcutsOpen) {
-        setShortcutsOpen(false);
-        return;
-      }
-      if (palette) {
-        setPalette(null);
-        return;
-      }
-      if (tagRename) {
-        setTagRename(null);
-        return;
-      }
-      if (confirmDialog) {
-        if (!confirmBusy) setConfirmDialog(null);
-        return;
-      }
-      if (linkDialog) {
-        closeLinkDialog();
-        return;
-      }
-      if (historyOpen) {
-        setHistoryOpen(false);
-        return;
-      }
-      if (settingsOpen) {
-        closeSettings();
-        return;
-      }
-      if (findOpen) {
-        closeFindPanel();
-        return;
-      }
-      if (focusMode) {
-        setFocusMode(false);
-      }
-    }
-
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+  useWindowKeybindings({
+    editor,
+    activeTabIndex,
+    tabsCount: tabs.length,
+    toggleFocusMode,
+    openNewTab: () => void openNewTab(),
+    closeTab: (index) => void closeTab(index),
+    selectTab,
+    openFindPanel,
+    insertMathBlock,
+    handleLink,
+    togglePaletteAll: () => setPalette((current) => (current ? null : "all")),
+    openNotesPalette: () => setPalette("notes"),
+    openSettings,
+    shortcutsOpen,
+    closeShortcuts: () => setShortcutsOpen(false),
+    paletteOpen: Boolean(palette),
+    closePalette: () => setPalette(null),
+    tagRenameOpen: Boolean(tagRename),
+    closeTagRename: () => setTagRename(null),
+    confirmDialogOpen: Boolean(confirmDialog),
+    confirmBusy,
+    closeConfirmDialog: () => setConfirmDialog(null),
+    linkDialogOpen: Boolean(linkDialog),
+    closeLinkDialog,
+    historyOpen,
+    closeHistory: () => setHistoryOpen(false),
+    settingsOpen,
+    closeSettings,
+    findOpen,
+    closeFindPanel,
+    focusMode,
+    exitFocusMode: () => setFocusMode(false)
   });
 
   useEffect(() => {
@@ -1242,6 +1203,10 @@ export default function App() {
     },
     [activeNote, editor, folderDraft, tagsDraft, title]
   );
+
+  useEffect(() => {
+    saveActiveRef.current = saveActive;
+  }, [saveActive]);
 
   useEffect(() => {
     if (saveState !== "dirty") return;
@@ -1453,6 +1418,31 @@ export default function App() {
     const next = stillVisible ?? firstVisibleNote(loaded, selectMode) ?? firstVisibleNote(loaded, "active");
     setActiveId(next?.id || "");
     return loaded;
+  }
+
+  async function reloadNotesAfterExternalImport(preferredId?: string) {
+    const loadedNotes = await window.suiji.listNotes();
+    let nextNotes = loadedNotes;
+    if (nextNotes.length === 0) {
+      const created = await window.suiji.createNote();
+      nextNotes = [created];
+    }
+    const nextActive =
+      (preferredId ? nextNotes.find((note) => note.id === preferredId) : null) ??
+      nextNotes.find((note) => note.id === activeId) ??
+      nextNotes[0];
+    setNotes(nextNotes);
+    setActiveId(nextActive?.id || "");
+    if (nextActive && editor) {
+      setTitle(nextActive.title);
+      setTagsDraft(nextActive.tags.join(", "));
+      setFolderDraft(nextActive.folder);
+      setEditorReloadNonce((nonce) => nonce + 1);
+      setEditorText(getContentPlainText(nextActive.content));
+      setOutlineItems(extractOutline(editor));
+      revisionRef.current = 0;
+      setSaveState("saved");
+    }
   }
 
   function findText(query = findQuery) {
@@ -2116,269 +2106,11 @@ export default function App() {
     );
   }
 
-  async function handleImportMarkdown() {
-    setDataActionStatus("正在导入 Markdown...");
-    await saveActive({ skipClean: true });
-    const imported = await window.suiji.importMarkdownNotes();
-    if (imported.length === 0) {
-      setDataActionStatus("已取消 Markdown 导入");
-      return;
-    }
-    const loaded = await window.suiji.listNotes();
-    setNotes(loaded);
-    setActiveId(imported[0].id);
-    setViewMode("active");
-    setDataActionStatus(`已导入 ${imported.length} 个 Markdown 文件`);
-  }
-
-  const hotkeyTestSeqRef = useRef(0);
-
-  async function handleHotkeyRecord(event: React.KeyboardEvent<HTMLInputElement>) {
-    event.preventDefault();
-    event.stopPropagation();
-    const next = formatHotkeyEvent(event);
-    if (!next) {
-      setHotkeyStatus("继续按下带 Ctrl/Alt/Shift 的完整组合键");
-      return;
-    }
-    setHotkeyDraft(next);
-    setHotkeyStatus("正在检测冲突...");
-    // 连续按键时只接受最后一次检测结果，避免乱序返回覆盖
-    const seq = ++hotkeyTestSeqRef.current;
-    const available = await window.suiji.testHotkey(next);
-    if (seq !== hotkeyTestSeqRef.current) return;
-    setHotkeyStatus(available ? "快捷键可用" : "快捷键可能已被占用，建议更换");
-  }
-
   function jumpToOutline(item: OutlineItem) {
     if (!editor) return;
     const targetPos = Math.min(item.pos + 1, editor.state.doc.content.size);
     editor.chain().focus().setTextSelection(targetPos).scrollIntoView().run();
     revealEditorPosition(targetPos);
-  }
-
-  function openSettings() {
-    // 已有快照说明设置已在打开流程中，重复进入会覆盖快照，Esc/取消就无法回滚了
-    if (settingsSnapshotRef.current) return;
-    settingsSnapshotRef.current = settingsRef.current;
-    setSettingsOpen(true);
-    void refreshStorageStats();
-  }
-
-  function closeSettings() {
-    if (settingsSaving) return;
-    // 未保存而关闭：回滚弹窗内即时预览的更改
-    if (settingsSnapshotRef.current) {
-      setSettings(settingsSnapshotRef.current);
-      settingsSnapshotRef.current = null;
-    }
-    setSettingsOpen(false);
-    setCurrentPrivacyPinDraft("");
-    setPrivacyPinDraft("");
-    setClearPrivacyPin(false);
-    setHotkeyStatus("");
-    setHotkeyDraft(settings?.hotkey ?? "");
-  }
-
-  async function handleSettingsSave() {
-    if (settingsSaving) return;
-    const currentSettings = settings ?? DEFAULT_APP_SETTINGS;
-    const payload = settingsPayload(currentSettings, hotkeyDraft);
-    const rewritesLocalData =
-      payload.encryptLocalData !== currentSettings.storageEncrypted ||
-      payload.backupHistoryEnabled !== currentSettings.backupHistoryEnabled ||
-      payload.backupHistoryLimit !== currentSettings.backupHistoryLimit ||
-      Boolean(privacyPinDraft.trim()) ||
-      clearPrivacyPin;
-    try {
-      setSettingsSaving(true);
-      setDataActionStatus(rewritesLocalData ? "正在重写本地数据，请稍候..." : "正在保存设置...");
-      await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
-      const next = await window.suiji.updateSettings({
-        ...payload,
-        currentPrivacyPin: currentPrivacyPinDraft.trim() || undefined,
-        privacyPin: privacyPinDraft.trim() || undefined,
-        clearPrivacyPin
-      });
-      setSettings(next);
-      setHotkeyDraft(next.hotkey);
-      setHotkeyStatus("");
-      setCurrentPrivacyPinDraft("");
-      setPrivacyPinDraft("");
-      setClearPrivacyPin(false);
-      setDataActionStatus("");
-      settingsSnapshotRef.current = null;
-      setSettingsOpen(false);
-      if (next.storageEncrypted && !next.storageUnlocked) {
-        setPrivacyLocked(true);
-      }
-    } catch (error) {
-      setDataActionStatus(error instanceof Error ? error.message : "保存设置失败");
-    } finally {
-      setSettingsSaving(false);
-    }
-  }
-
-  async function handleBackupAllNotes() {
-    try {
-      setDataActionStatus("正在备份...");
-      await saveActive({ skipClean: true });
-      const filePath = await window.suiji.backupAllNotes({
-        encrypted: false,
-        currentPrivacyPin: currentPrivacyPinDraft.trim() || undefined
-      });
-      setDataActionStatus(filePath ? `备份已保存：${filePath}` : "已取消备份");
-    } catch (error) {
-      setDataActionStatus(error instanceof Error ? error.message : "备份失败");
-    }
-  }
-
-  async function handleEncryptedBackupAllNotes() {
-    try {
-      setDataActionStatus("正在导出加密备份...");
-      await saveActive({ skipClean: true });
-      const filePath = await window.suiji.backupAllNotes({
-        encrypted: true,
-        currentPrivacyPin: currentPrivacyPinDraft.trim() || undefined
-      });
-      setDataActionStatus(filePath ? `加密备份已保存：${filePath}` : "已取消加密备份");
-    } catch (error) {
-      setDataActionStatus(error instanceof Error ? error.message : "加密备份失败");
-    }
-  }
-
-  async function reloadNotesAfterExternalImport(preferredId?: string) {
-    const loadedNotes = await window.suiji.listNotes();
-    let nextNotes = loadedNotes;
-    if (nextNotes.length === 0) {
-      const created = await window.suiji.createNote();
-      nextNotes = [created];
-    }
-    const nextActive =
-      (preferredId ? nextNotes.find((note) => note.id === preferredId) : null) ??
-      nextNotes.find((note) => note.id === activeId) ??
-      nextNotes[0];
-    setNotes(nextNotes);
-    setActiveId(nextActive?.id || "");
-    if (nextActive && editor) {
-      setTitle(nextActive.title);
-      setTagsDraft(nextActive.tags.join(", "));
-      setFolderDraft(nextActive.folder);
-      setEditorReloadNonce((nonce) => nonce + 1);
-      setEditorText(getContentPlainText(nextActive.content));
-      setOutlineItems(extractOutline(editor));
-      revisionRef.current = 0;
-      setSaveState("saved");
-    }
-  }
-
-  async function handleRestoreNotesBackup() {
-    try {
-      setDataActionStatus("正在恢复...");
-      await saveActive({ skipClean: true });
-      const result = await window.suiji.restoreNotesBackup({
-        currentPrivacyPin: currentPrivacyPinDraft.trim() || undefined
-      });
-      if (!result) {
-        setDataActionStatus("已取消恢复");
-        return;
-      }
-      await reloadNotesAfterExternalImport();
-      setDataActionStatus(
-        `恢复完成：导入 ${result.imported}/${result.total} 条，跳过 ${result.skipped} 条${describeRestoreFailures(result.failures)}`
-      );
-    } catch (error) {
-      setDataActionStatus(error instanceof Error ? error.message : "恢复失败");
-    }
-  }
-
-  async function handleImportEncryptedExport() {
-    try {
-      setDataActionStatus("正在导入加密导出...");
-      await saveActive({ skipClean: true });
-      const result = await window.suiji.importEncryptedExport({
-        currentPrivacyPin: currentPrivacyPinDraft.trim() || undefined
-      });
-      if (!result) {
-        setDataActionStatus("已取消导入加密导出");
-        return;
-      }
-      await reloadNotesAfterExternalImport();
-      setDataActionStatus(
-        `导入完成：${result.kind === "note-export" ? "单篇" : "批量"}加密导出，导入 ${result.imported}/${result.total} 条，跳过 ${result.skipped} 条${describeRestoreFailures(result.failures)}`
-      );
-    } catch (error) {
-      setDataActionStatus(error instanceof Error ? error.message : "导入加密导出失败");
-    }
-  }
-
-  async function refreshStorageStats() {
-    if (typeof window.suiji.getStorageStats !== "function") return;
-    try {
-      const stats = await window.suiji.getStorageStats();
-      setStorageStats(stats);
-    } catch (error) {
-      console.error("[storage] getStorageStats failed:", error);
-    }
-  }
-
-  async function handleCleanupOrphanAssets() {
-    if (typeof window.suiji.cleanupOrphanAssets !== "function") return;
-    try {
-      const result = await window.suiji.cleanupOrphanAssets();
-      setDataActionStatus(
-        result.deletedCount > 0
-          ? `已清理 ${result.deletedCount} 个孤立附件，释放 ${formatStorageBytes(result.freedBytes)}`
-          : "没有可清理的孤立附件"
-      );
-      await refreshStorageStats();
-    } catch (error) {
-      setDataActionStatus(error instanceof Error ? error.message : "清理孤立附件失败");
-    }
-  }
-
-  async function handleOpenDataFolder() {
-    const error = await window.suiji.openDataFolder();
-    setDataActionStatus(error ? `打开失败：${error}` : "已打开本地数据目录");
-  }
-
-  async function handleChangeDataFolder() {
-    const savedActive = await saveActive({ skipClean: true });
-    if (savedActive === null) {
-      setDataActionStatus("当前记录保存失败，已取消修改数据目录");
-      return;
-    }
-    setDataActionStatus("正在选择数据目录...");
-    const dataPath = await window.suiji.changeDataFolder();
-    if (!dataPath) {
-      setDataActionStatus("已取消修改数据目录");
-      return;
-    }
-
-    const loadedSettings = await window.suiji.getSettings();
-    setSettings(loadedSettings);
-    setHotkeyDraft(loadedSettings.hotkey);
-    if (loadedSettings.storageEncrypted && !loadedSettings.storageUnlocked) {
-      setNotes([]);
-      setActiveId("");
-      setPrivacyLocked(true);
-      setViewMode("active");
-      setSelectedFolder("");
-      setSelectedTag("");
-      setDataActionStatus(`数据目录已切换：${dataPath}`);
-      return;
-    }
-
-    const loaded = await reloadNotes("active");
-    if (loaded.length === 0) {
-      const created = await window.suiji.createNote();
-      setNotes([created]);
-      setActiveId(created.id);
-    }
-    setViewMode("active");
-    setSelectedFolder("");
-    setSelectedTag("");
-    setDataActionStatus(`数据目录已切换：${dataPath}`);
   }
 
   async function handleOpenHistory() {
@@ -3045,11 +2777,13 @@ export default function App() {
       </section>
 
       {palette ? (
-        <CommandPalette
-          items={palette === "notes" ? noteItems : paletteItems}
-          mode={palette}
-          onClose={() => setPalette(null)}
-        />
+        <Suspense fallback={null}>
+          <CommandPalette
+            items={palette === "notes" ? noteItems : paletteItems}
+            mode={palette}
+            onClose={() => setPalette(null)}
+          />
+        </Suspense>
       ) : null}
 
       {imageUrlDialog ? (
@@ -3095,39 +2829,41 @@ export default function App() {
       ) : null}
 
       {settingsOpen ? (
-        <SettingsModal
-          settings={settings}
-          settingsSaving={settingsSaving}
-          hotkeyDraft={hotkeyDraft}
-          hotkeyStatus={hotkeyStatus}
-          onHotkeyRecord={(event) => void handleHotkeyRecord(event)}
-          onHotkeyFocus={() => setHotkeyStatus("按下新的快捷键组合")}
-          onSettingsChange={(updater) => setSettings((current) => (current ? updater(current) : current))}
-          currentPrivacyPinDraft={currentPrivacyPinDraft}
-          onCurrentPrivacyPinChange={setCurrentPrivacyPinDraft}
-          privacyPinDraft={privacyPinDraft}
-          onPrivacyPinChange={(value) => {
-            setPrivacyPinDraft(value);
-            setClearPrivacyPin(false);
-          }}
-          clearPrivacyPin={clearPrivacyPin}
-          onClearPrivacyPinChange={(checked) => {
-            setClearPrivacyPin(checked);
-            if (checked) setPrivacyPinDraft("");
-          }}
-          dataActionStatus={dataActionStatus}
-          storageStats={storageStats}
-          onCleanupOrphanAssets={() => void handleCleanupOrphanAssets()}
-          onBackupAll={() => void handleBackupAllNotes()}
-          onEncryptedBackup={() => void handleEncryptedBackupAllNotes()}
-          onRestoreBackup={() => void handleRestoreNotesBackup()}
-          onImportEncrypted={() => void handleImportEncryptedExport()}
-          onImportMarkdown={() => void handleImportMarkdown()}
-          onOpenDataFolder={() => void handleOpenDataFolder()}
-          onChangeDataFolder={() => void handleChangeDataFolder()}
-          onClose={closeSettings}
-          onSave={() => void handleSettingsSave()}
-        />
+        <Suspense fallback={null}>
+          <SettingsModal
+            settings={settings}
+            settingsSaving={settingsSaving}
+            hotkeyDraft={hotkeyDraft}
+            hotkeyStatus={hotkeyStatus}
+            onHotkeyRecord={(event) => void handleHotkeyRecord(event)}
+            onHotkeyFocus={() => setHotkeyStatus("按下新的快捷键组合")}
+            onSettingsChange={(updater) => setSettings((current) => (current ? updater(current) : current))}
+            currentPrivacyPinDraft={currentPrivacyPinDraft}
+            onCurrentPrivacyPinChange={setCurrentPrivacyPinDraft}
+            privacyPinDraft={privacyPinDraft}
+            onPrivacyPinChange={(value) => {
+              setPrivacyPinDraft(value);
+              setClearPrivacyPin(false);
+            }}
+            clearPrivacyPin={clearPrivacyPin}
+            onClearPrivacyPinChange={(checked) => {
+              setClearPrivacyPin(checked);
+              if (checked) setPrivacyPinDraft("");
+            }}
+            dataActionStatus={dataActionStatus}
+            storageStats={storageStats}
+            onCleanupOrphanAssets={() => void handleCleanupOrphanAssets()}
+            onBackupAll={() => void handleBackupAllNotes()}
+            onEncryptedBackup={() => void handleEncryptedBackupAllNotes()}
+            onRestoreBackup={() => void handleRestoreNotesBackup()}
+            onImportEncrypted={() => void handleImportEncryptedExport()}
+            onImportMarkdown={() => void handleImportMarkdown()}
+            onOpenDataFolder={() => void handleOpenDataFolder()}
+            onChangeDataFolder={() => void handleChangeDataFolder()}
+            onClose={closeSettings}
+            onSave={() => void handleSettingsSave()}
+          />
+        </Suspense>
       ) : null}
 
       {historyOpen ? (
@@ -3155,7 +2891,11 @@ export default function App() {
           onClose={() => setBlockRefPicker(null)}
         />
       ) : null}
-      {shortcutsOpen ? <ShortcutsModal onClose={() => setShortcutsOpen(false)} /> : null}
+      {shortcutsOpen ? (
+        <Suspense fallback={null}>
+          <ShortcutsModal onClose={() => setShortcutsOpen(false)} />
+        </Suspense>
+      ) : null}
       {toast ? (
         <div className="toast-bar" role="status">
           <span className="toast-message">{toast.message}</span>

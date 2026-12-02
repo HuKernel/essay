@@ -1,3 +1,10 @@
+## 0.9.122 - 2026-12-02
+
+- **Search & Find**: Added CJK/substring search fallback with matched snippets (`notes:search-hits`), eliminated the N+1 metadata query in `listNoteSummaries`, fixed dead return in `readNote` and dialog title encoding, and upgraded in-note find to match text across inline formatting marks and auto-expand collapsed blocks during navigation.
+- **Export, Markdown & Storage Cleanup**: Completed HTML/PDF exports (`textAlign`, `pageBreak`, `blockGroup`, `pageLink`, `blockRef`, callout variants, async SVG asset inlining), added Markdown round-trip support for `==highlight==`, `<u>underline</u>`, `> [!CALLOUT]`, and `<!-- pagebreak -->`, added storage stats & grace-window orphan attachment cleanup (`notes:storage-stats`, `notes:cleanup-assets`) honoring `cover_asset` references, and added one-click Empty Trash (`notes:empty-trash`).
+- **Backlinks, List Performance, Palette & Accessibility**: Added an incremental `note_links` SQLite index and targeted SQL queries for backlinks, batch exports, expired trash cleanup, and tag renaming; added progressive 60-item list rendering in `DocumentListPage`; added fuzzy/pinyin-initial matching and extra commands to the Command Palette; implemented modal focus trapping with focus restoration (`useDialogFocus`) and unified shortcut definitions (`src/shared/shortcuts.ts`).
+- **Architecture & Bundling**: Fixed global `keydown` listener re-binding via `useWindowKeybindings`, extracted `useSettingsAndBackup` and main-process `storage-maintenance`, lazy-loaded overlay modals, and isolated KaTeX/highlight bundles in Vite `manualChunks`.
+
 ## 0.9.121 - 2026-12-02
 
 - Fixed code-block language selector and header buttons bubbling clicks to the editor wrapper (which triggered `focus()` + `scrollIntoView` back to the bottom of the document), replaced the fixed backdrop with an outside-mousedown listener, raised `.code-block-header` stacking above `<pre>`, and guarded `.editor-wrap` `onClick` against interactive controls.

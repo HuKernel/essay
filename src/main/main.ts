@@ -25,6 +25,11 @@ import { buildApplicationMenuTemplate, buildTrayMenuTemplate } from "./app-shell
 import { buildHtmlExport, inlineAssetImages } from "./html-export.js";
 import { renameWithBusyRetry } from "./file-retry.js";
 import {
+  collectBackupAttachmentsFromDir,
+  computeStorageStatsFromDisk,
+  deleteOrphanAssetFiles
+} from "./storage-maintenance.js";
+import {
   beginStorageReconfigurationBackup,
   recoverInterruptedStorageReconfiguration,
   restoreStorageReconfigurationBackup,
@@ -1670,22 +1675,7 @@ async function searchNoteIds(query: string): Promise<string[]> {
 }
 
 async function collectBackupAttachments(notes: NoteRecord[]): Promise<BackupAttachment[] | undefined> {
-  const assetNames = new Set<string>();
-  for (const note of notes) {
-    for (const name of collectAssetFileNames(note.content)) assetNames.add(name);
-  }
-  if (assetNames.size === 0) return undefined;
-
-  const attachments: BackupAttachment[] = [];
-  for (const name of assetNames) {
-    try {
-      const data = await fs.readFile(path.join(attachmentsDir, name));
-      attachments.push({ name, data: data.toString("base64") });
-    } catch {
-      // 附件文件已丢失时不阻塞导出。
-    }
-  }
-  return attachments.length > 0 ? attachments : undefined;
+  return collectBackupAttachmentsFromDir(notes, attachmentsDir);
 }
 
 async function exportAllNotesBackup(options?: BackupExportOptions) {
@@ -2276,8 +2266,6 @@ async function purgeNote(id: string) {
   void pruneBackups();
 }
 
-const ORPHAN_ASSET_GRACE_MS = 5 * 60_000;
-
 function collectReferencedAttachmentNames(): Set<string> {
   const referenced = new Set<string>();
   const contentRows = dbRows<{ content_json: string }>("SELECT content_json FROM notes");
@@ -2332,71 +2320,17 @@ async function emptyTrash(): Promise<number> {
   return trashed.length;
 }
 
-async function listOrphanAttachmentFiles() {
-  const referenced = collectReferencedAttachmentNames();
-  const entries = await fs.readdir(attachmentsDir, { withFileTypes: true }).catch(() => []);
-  const cutoff = Date.now() - ORPHAN_ASSET_GRACE_MS;
-  let totalCount = 0;
-  let totalBytes = 0;
-  const orphans: Array<{ name: string; filePath: string; size: number }> = [];
-
-  for (const entry of entries) {
-    if (!entry.isFile()) continue;
-    const filePath = path.join(attachmentsDir, entry.name);
-    const stat = await fs.stat(filePath).catch(() => null);
-    if (!stat) continue;
-    totalCount += 1;
-    totalBytes += stat.size;
-    if (!referenced.has(entry.name) && stat.mtimeMs < cutoff) {
-      orphans.push({ name: entry.name, filePath, size: stat.size });
-    }
-  }
-  return { totalCount, totalBytes, orphans };
-}
-
 async function getStorageStats(): Promise<StorageStats> {
   await ensureNotesDatabaseReady();
   const counts = dbRows<{ total: number; trashed: number }>(
     "SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN trashed_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS trashed FROM notes"
   )[0] ?? { total: 0, trashed: 0 };
-  const { totalCount, totalBytes, orphans } = await listOrphanAttachmentFiles();
-  const backupEntries = await fs.readdir(backupsDir, { withFileTypes: true }).catch(() => []);
-  let backupCount = 0;
-  let backupBytes = 0;
-  for (const entry of backupEntries) {
-    if (!entry.isFile()) continue;
-    const stat = await fs.stat(path.join(backupsDir, entry.name)).catch(() => null);
-    if (!stat) continue;
-    backupCount += 1;
-    backupBytes += stat.size;
-  }
-  return {
-    noteCount: counts.total,
-    trashedCount: counts.trashed,
-    attachmentCount: totalCount,
-    attachmentBytes: totalBytes,
-    orphanAttachmentCount: orphans.length,
-    orphanAttachmentBytes: orphans.reduce((sum, item) => sum + item.size, 0),
-    backupCount,
-    backupBytes
-  };
+  return computeStorageStatsFromDisk(counts, attachmentsDir, backupsDir, collectReferencedAttachmentNames());
 }
 
 async function cleanupOrphanAssets(): Promise<CleanupAssetsResult> {
   await ensureNotesDatabaseReady();
-  const { orphans } = await listOrphanAttachmentFiles();
-  let deletedCount = 0;
-  let freedBytes = 0;
-  for (const item of orphans) {
-    try {
-      await fs.rm(item.filePath, { force: true });
-      deletedCount += 1;
-      freedBytes += item.size;
-    } catch {
-      // 忽略单文件占用失败
-    }
-  }
-  return { deletedCount, freedBytes };
+  return deleteOrphanAssetFiles(attachmentsDir, collectReferencedAttachmentNames());
 }
 
 // 回收站超过保留天数的记录启动时彻底删除；0 表示不自动清理

@@ -1,13 +1,8 @@
 import { useRef } from "react";
 import { Download, Folder, FolderOpen, Lock, Trash2, Upload } from "lucide-react";
+import { formatStorageBytes } from "../../shared/format";
 import type { AppSettings, StorageStats } from "../../shared/types";
 import { useDialogFocus } from "../hooks/useDialogFocus";
-
-export function formatStorageBytes(bytes: number) {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
 
 type SettingsModalProps = {
   settings: AppSettings | null;
