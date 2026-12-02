@@ -1,6 +1,6 @@
 {
   "name": "suiji",
-  "version": "0.9.127",
+  "version": "0.9.128",
   "description": "随记 - 快捷呼出的本地自动保存富文本记录工具",
   "keywords": [
     "electron",
@@ -50,7 +50,8 @@
         "from": "build",
         "to": "build",
         "filter": [
-          "**/*"
+          "**/*",
+          "!**/*.nsh"
         ]
       }
     ],
@@ -89,6 +90,7 @@
       }
     ],
     "nsis": {
+      "include": "assets/installer.nsh",
       "artifactName": "suiji-Setup-${version}.${ext}",
       "installerIcon": "build/icon.ico",
       "uninstallerIcon": "build/icon.ico",

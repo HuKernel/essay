@@ -237,6 +237,22 @@ function storageConfigPath() {
   return path.join(defaultDataRoot(), "storage.json");
 }
 
+function dataRootHintPath() {
+  return path.join(defaultDataRoot(), "data-root.path");
+}
+
+async function syncCustomDataRootHint(configuredRoot: string) {
+  const hintPath = dataRootHintPath();
+  const trimmed = configuredRoot.trim();
+  if (!trimmed) {
+    await fs.rm(hintPath, { force: true }).catch(() => undefined);
+    return;
+  }
+  await fs.mkdir(defaultDataRoot(), { recursive: true });
+  // UTF-16LE 无 BOM 单行文本：供 Unicode NSIS FileReadUTF16LE 原样读取中文路径
+  await atomicWriteBytes(hintPath, Buffer.from(path.resolve(trimmed), "utf16le"));
+}
+
 function windowStatePath() {
   return path.join(defaultDataRoot(), "window-state.json");
 }
@@ -253,11 +269,13 @@ async function readStorageConfig(): Promise<StorageConfig> {
 async function writeStorageConfig(config: StorageConfig) {
   await fs.mkdir(defaultDataRoot(), { recursive: true });
   await atomicWriteFile(storageConfigPath(), JSON.stringify(config, null, 2));
+  await syncCustomDataRootHint(typeof config.dataRoot === "string" ? config.dataRoot : "");
 }
 
 async function ensureStorage() {
   const config = await readStorageConfig();
   const configuredRoot = typeof config.dataRoot === "string" && config.dataRoot.trim() ? config.dataRoot.trim() : "";
+  await syncCustomDataRootHint(configuredRoot);
   const dataRoot = configuredRoot ? path.resolve(configuredRoot) : defaultDataRoot();
   dataRootDir = dataRoot;
   notesDir = path.join(dataRoot, "notes");

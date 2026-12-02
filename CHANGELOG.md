@@ -1,3 +1,7 @@
+## 0.9.128 - 2026-12-02
+
+- **Optional Uninstall Cache & Data Cleanup**: Added an interactive NSIS uninstall option page (`assets/installer.nsh`) with an unchecked-by-default checkbox allowing users to explicitly remove local app caches (`AppData`, Chromium caches, `LocalAppData\suiji-updater`), settings, startup registry entries, and note data on manual uninstall (safely skipped during app updates and silent installs; custom `dataRoot` folders only delete Suiji's managed `notes`, `backups`, `attachments`, `suiji.db*`, and `settings.json` without touching external files).
+
 ## 0.9.127 - 2026-12-02
 
 - **Themed About Modal (`AboutModal`)**: Replaced the unstyled native OS `dialog.showMessageBox` in「关于随记」with a themed, glassmorphic React `AboutModal` featuring the Suiji logo SVG, version badge, core privacy/local-first/editor highlights, built-in update check/download/restart controls, quick Shortcuts & GitHub links, Help-menu IPC dispatch (`menu:about`), `Esc` key dismissal, and `app:version` query.
