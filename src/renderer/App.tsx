@@ -413,7 +413,9 @@ export default function App() {
         allowBase64: true
       }),
       TableGuardExtension.configure({
-        resizable: true
+        resizable: true,
+        handleWidth: 6,
+        cellMinWidth: 60
       }),
       ResizableTableRow,
       StyledTableHeader,

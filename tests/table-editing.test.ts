@@ -6,7 +6,7 @@ import { TableGuardExtension, redirectClickOutsideTable } from "../src/renderer/
 import { ResizableTableRow } from "../src/renderer/editor/table-row-resize";
 import { StyledTableCell, StyledTableHeader } from "../src/renderer/editor/table-cell-styles";
 import { CollapsibleBlockExtensions } from "../src/renderer/editor/collapsible-block";
-import { CellSelection } from "@tiptap/pm/tables";
+import { CellSelection, columnResizingPluginKey } from "@tiptap/pm/tables";
 import { upgradeCollapsibleContent } from "../src/shared/content-upgrade";
 import { buildHtmlExport } from "../src/main/html-export";
 import { markdownToDoc } from "../src/shared/markdown-doc";
@@ -351,6 +351,12 @@ describe("table editing", () => {
 
     expect(press(editor, "Delete")).toBe(true);
     expect(editor.getJSON().content?.map((node) => node.type)).toEqual(["paragraph", "paragraph"]);
+    editor.destroy();
+  });
+
+  it("registers the column resizing plugin when resizable is enabled", () => {
+    const editor = createEditor();
+    expect(columnResizingPluginKey.getState(editor.state)).toBeDefined();
     editor.destroy();
   });
 

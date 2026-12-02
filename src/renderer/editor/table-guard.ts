@@ -67,6 +67,7 @@ export const TableGuardExtension = Table.extend({
   },
   addProseMirrorPlugins() {
     return [
+      ...(this.parent?.() ?? []),
       new Plugin({
         props: {
           handleClick(view, position, event) {

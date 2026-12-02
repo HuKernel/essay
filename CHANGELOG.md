@@ -1,3 +1,7 @@
+## 0.9.117 - 2026-12-02
+
+- Fixed table column resizing and cell-selection plugins being dropped when `TableGuardExtension` overrode `addProseMirrorPlugins()`, restoring drag-to-resize column borders (`handleWidth: 6`, `cellMinWidth: 60`).
+
 ## 0.9.116 - 2026-12-02
 
 - Table polish and ergonomics: unified table framing with rounded `.tableWrapper` + `border-style: hidden` inner grid, added dark-theme contrast blending via `--cell-bg`, added an 8×10 hover size picker and header-row toggle in the table builder, grouped format-panel table actions with icons, scoped right-click text alignment to active `CellSelection` ranges, and exported semantic `<colgroup>` and `<thead>` markup in HTML exports.

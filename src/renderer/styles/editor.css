@@ -607,7 +607,7 @@
 .editor-surface th,
 .editor-surface td {
   position: relative;
-  min-width: 80px;
+  min-width: 60px;
   border: 1px solid var(--line-soft);
   padding: 8px 12px;
   vertical-align: top;
