@@ -1,3 +1,7 @@
+## 0.9.118 - 2026-12-02
+
+- Smoothed table row height dragging by previewing DOM height during mousemove and committing a single undo step on mouseup, and added double-clicking a row's bottom border to reset its height to auto-fit content.
+
 ## 0.9.117 - 2026-12-02
 
 - Fixed table column resizing and cell-selection plugins being dropped when `TableGuardExtension` overrode `addProseMirrorPlugins()`, restoring drag-to-resize column borders (`handleWidth: 6`, `cellMinWidth: 60`).
