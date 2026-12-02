@@ -1,12 +1,18 @@
 import { useRef } from "react";
-import { Download, Folder, FolderOpen, Lock, Trash2, Upload } from "lucide-react";
+import { Download, ExternalLink, Folder, FolderOpen, Lock, RefreshCw, RotateCcw, Trash2, Upload } from "lucide-react";
 import { formatStorageBytes } from "../../shared/format";
 import type { AppSettings, StorageStats } from "../../shared/types";
+import type { AppUpdateState } from "../../shared/update";
 import { useDialogFocus } from "../hooks/useDialogFocus";
 
 type SettingsModalProps = {
   settings: AppSettings | null;
   settingsSaving: boolean;
+  updateState?: AppUpdateState | null;
+  onCheckUpdates?: () => void;
+  onDownloadUpdate?: () => void;
+  onInstallUpdate?: () => void;
+  onOpenReleasePage?: () => void;
   hotkeyDraft: string;
   hotkeyStatus: string;
   onHotkeyRecord: (event: React.KeyboardEvent<HTMLInputElement>) => void;
@@ -36,6 +42,11 @@ export function SettingsModal(props: SettingsModalProps) {
   const {
     settings,
     settingsSaving,
+    updateState,
+    onCheckUpdates,
+    onDownloadUpdate,
+    onInstallUpdate,
+    onOpenReleasePage,
     hotkeyDraft,
     hotkeyStatus,
     onHotkeyRecord,
@@ -130,6 +141,19 @@ export function SettingsModal(props: SettingsModalProps) {
                   checked={settings?.theme === "dark"}
                   onChange={(event) =>
                     onSettingsChange((current) => ({ ...current, theme: event.target.checked ? "dark" : "light" }))
+                  }
+                />
+              </label>
+              <label className="settings-toggle">
+                <div className="settings-toggle-copy">
+                  <strong>自动检查更新</strong>
+                  <small>启动后在后台检查 GitHub Release 新版本。</small>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={settings?.autoCheckUpdates ?? true}
+                  onChange={(event) =>
+                    onSettingsChange((current) => ({ ...current, autoCheckUpdates: event.target.checked }))
                   }
                 />
               </label>
@@ -443,6 +467,82 @@ export function SettingsModal(props: SettingsModalProps) {
               </section>
             </div>
           </section>
+
+          {updateState ? (
+            <section className="settings-group" aria-label="版本与更新">
+              <div className="settings-group-header">
+                <div>
+                  <span className="settings-group-kicker">更新</span>
+                  <h3>版本与升级</h3>
+                  <p>从 GitHub Releases 自动检查新版本、显示更新日志并支持应用内升级。</p>
+                </div>
+                <span className={updateState.phase === "available" || updateState.phase === "downloaded" ? "settings-status-pill is-active" : "settings-status-pill"}>
+                  {updateState.phase === "available" && updateState.latestVersion
+                    ? `新版本 v${updateState.latestVersion}`
+                    : updateState.phase === "downloaded" && updateState.latestVersion
+                      ? `待安装 v${updateState.latestVersion}`
+                      : `v${updateState.currentVersion}`}
+                </span>
+              </div>
+              <div className="settings-update-card">
+                <p className="settings-update-summary">
+                  {updateState.phase === "checking"
+                    ? "正在连接 GitHub 检查最新版本..."
+                    : updateState.phase === "downloading"
+                      ? `正在下载 v${updateState.latestVersion ?? ""}（${updateState.progressPercent ?? 0}%）`
+                      : updateState.phase === "downloaded"
+                        ? `新版本 v${updateState.latestVersion ?? ""} 已下载完成，重启应用即可安装。`
+                        : updateState.phase === "available"
+                          ? updateState.canAutoUpdate
+                            ? `检测到新版本 v${updateState.latestVersion ?? ""}，可直接下载并安装。`
+                            : `检测到新版本 v${updateState.latestVersion ?? ""}（当前运行环境需前往 GitHub 手动下载）。`
+                          : updateState.phase === "not-available"
+                            ? `当前 v${updateState.currentVersion} 已是最新版本。`
+                            : updateState.phase === "unsupported" || updateState.phase === "error"
+                              ? updateState.errorMessage || "更新检查暂不可用，可前往 GitHub Releases 查看。"
+                              : `当前版本 v${updateState.currentVersion}，发布到 GitHub 后软件内会自动提醒更新。`}
+                </p>
+                {updateState.phase === "downloading" ? (
+                  <div className="update-progress-track" aria-label={`下载进度 ${updateState.progressPercent ?? 0}%`}>
+                    <div className="update-progress-fill" style={{ width: `${Math.max(0, Math.min(100, updateState.progressPercent ?? 0))}%` }} />
+                  </div>
+                ) : null}
+                {updateState.releaseNotes && (updateState.phase === "available" || updateState.phase === "downloaded") ? (
+                  <div className="update-banner-notes">{updateState.releaseNotes}</div>
+                ) : null}
+                <div className="settings-update-actions">
+                  {onCheckUpdates ? (
+                    <button
+                      type="button"
+                      onClick={onCheckUpdates}
+                      disabled={updateState.phase === "checking" || updateState.phase === "downloading"}
+                    >
+                      <RefreshCw size={14} />
+                      <span>{updateState.phase === "checking" ? "检查中..." : "检查更新"}</span>
+                    </button>
+                  ) : null}
+                  {updateState.phase === "available" && updateState.canAutoUpdate && onDownloadUpdate ? (
+                    <button type="button" className="primary" onClick={onDownloadUpdate}>
+                      <Download size={14} />
+                      <span>下载更新</span>
+                    </button>
+                  ) : null}
+                  {updateState.phase === "downloaded" && onInstallUpdate ? (
+                    <button type="button" className="primary" onClick={onInstallUpdate}>
+                      <RotateCcw size={14} />
+                      <span>立即重启安装</span>
+                    </button>
+                  ) : null}
+                  {onOpenReleasePage ? (
+                    <button type="button" onClick={onOpenReleasePage}>
+                      <ExternalLink size={14} />
+                      <span>GitHub Releases</span>
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            </section>
+          ) : null}
         </fieldset>
         {settingsSaving ? (
           <p className="settings-status-text settings-save-status is-busy" role="status">

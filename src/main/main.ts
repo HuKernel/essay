@@ -22,6 +22,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { buildApplicationMenuTemplate, buildTrayMenuTemplate } from "./app-shell.js";
+import { createUpdaterController } from "./updater.js";
 import { buildHtmlExport, inlineAssetImages } from "./html-export.js";
 import { renameWithBusyRetry } from "./file-retry.js";
 import {
@@ -123,6 +124,7 @@ const DEBUG_PORT = process.env.SUIJI_DEBUG_PORT || "";
 
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
+let updaterController: ReturnType<typeof createUpdaterController> | null = null;
 let isQuitting = false;
 let isFlushingBeforeQuit = false;
 let dataRootDir = "";
@@ -561,6 +563,7 @@ function sanitizeSettingsPayload(raw: unknown): SettingsUpdatePayload {
     trashRetentionDays: Number.isFinite(Number(payload.trashRetentionDays))
       ? Math.min(Math.max(Math.round(Number(payload.trashRetentionDays)), 0), 365)
       : 30,
+    autoCheckUpdates: payload.autoCheckUpdates !== false,
     currentPrivacyPin:
       typeof payload.currentPrivacyPin === "string" ? payload.currentPrivacyPin.slice(0, MAX_PIN_LENGTH) : undefined,
     privacyPin: typeof payload.privacyPin === "string" ? payload.privacyPin.slice(0, MAX_PIN_LENGTH) : undefined,
@@ -2730,6 +2733,31 @@ async function quitApp() {
   app.quit();
 }
 
+async function prepareForUpdateInstall() {
+  saveWindowState();
+  if (isFlushingBeforeQuit) return false;
+  isFlushingBeforeQuit = true;
+  if (!(await flushRendererNotes())) {
+    isFlushingBeforeQuit = false;
+    return false;
+  }
+  await persistNotesDatabase().catch((error) => writeDebugLog(`update database flush failed: ${String(error)}`));
+  isQuitting = true;
+  return true;
+}
+
+function rollbackUpdateInstallFlags() {
+  isQuitting = false;
+  isFlushingBeforeQuit = false;
+}
+
+async function openValidatedExternalUrl(value: string) {
+  const url = validateExternalUrl(coerceString(value, "", 2048));
+  if (!url) return false;
+  await shell.openExternal(url);
+  return true;
+}
+
 async function reloadWindow() {
   if (!(await flushRendererNotes())) return;
   if (!mainWindow?.isDestroyed()) mainWindow?.webContents.reload();
@@ -2742,6 +2770,11 @@ function createApplicationMenu() {
         appQuit: quitApp,
         hideWindow,
         onAbout: showAboutDialog,
+        onCheckUpdates: () => {
+          showWindow();
+          mainWindow?.webContents.send("menu:check-updates");
+          void updaterController?.checkForUpdates({ silent: false });
+        },
         onClipboardNote: createClipboardNote,
         reloadWindow,
         sendMenu: (channel, payload) => mainWindow?.webContents.send(channel, payload),
@@ -3026,10 +3059,19 @@ function registerIpc() {
     return true;
   });
   ipcMain.handle("shell:open-external", async (_event, value: string) => {
-    const url = validateExternalUrl(coerceString(value, "", 2048));
-    if (!url) return false;
-    await shell.openExternal(url);
-    return true;
+    return openValidatedExternalUrl(value);
+  });
+  ipcMain.handle("app:get-update-state", () => {
+    return updaterController?.getState();
+  });
+  ipcMain.handle("app:check-for-updates", async (_event, options?: { silent?: boolean }) => {
+    return updaterController?.checkForUpdates(options);
+  });
+  ipcMain.handle("app:download-update", async () => {
+    return updaterController?.downloadUpdate();
+  });
+  ipcMain.handle("app:install-update", async () => {
+    return (await updaterController?.installUpdate()) ?? false;
   });
   ipcMain.handle("app:open-data-folder", async () => {
     await fs.mkdir(dataRootDir, { recursive: true });
@@ -3099,6 +3141,14 @@ if (gotTheLock) {
       openAsHidden: settings.startHidden
     });
     registerAssetProtocol();
+    updaterController = createUpdaterController({
+      getMainWindow: () => mainWindow,
+      showMainWindow: showWindow,
+      prepareForInstall: prepareForUpdateInstall,
+      rollbackInstallFlags: rollbackUpdateInstallFlags,
+      openExternalUrl: openValidatedExternalUrl,
+      writeDebugLog
+    });
     registerIpc();
     createApplicationMenu();
     createWindow();
@@ -3109,6 +3159,7 @@ if (gotTheLock) {
     refreshIdleLockMonitor();
     startTaskReminderScheduler();
     startMaintenanceScheduler();
+    updaterController.scheduleStartupCheck(settings.autoCheckUpdates);
     powerMonitor.on("suspend", () => {
       void lockContentForPrivacy(true);
     });
@@ -3145,6 +3196,7 @@ if (gotTheLock) {
   });
 
   app.on("will-quit", () => {
+    updaterController?.dispose();
     globalShortcut.unregisterAll();
     if (idleLockTimer) clearInterval(idleLockTimer);
     if (notesDb) {

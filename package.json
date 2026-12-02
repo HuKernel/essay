@@ -1,6 +1,6 @@
 {
   "name": "suiji",
-  "version": "0.9.125",
+  "version": "0.9.126",
   "description": "随记 - 快捷呼出的本地自动保存富文本记录工具",
   "keywords": [
     "electron",
@@ -9,13 +9,13 @@
     "desktop",
     "windows"
   ],
-  "homepage": "https://github.com/2788949485/essay#readme",
+  "homepage": "https://github.com/HuKernel/essay#readme",
   "bugs": {
-    "url": "https://github.com/2788949485/essay/issues"
+    "url": "https://github.com/HuKernel/essay/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/2788949485/essay.git"
+    "url": "git+https://github.com/HuKernel/essay.git"
   },
   "author": "Suiji",
   "license": "MIT",
@@ -61,6 +61,13 @@
         "portable"
       ]
     },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "HuKernel",
+        "repo": "essay"
+      }
+    ],
     "fileAssociations": [
       {
         "ext": "md",
@@ -97,6 +104,7 @@
   "dependencies": {
     "@sqlite.org/sqlite-wasm": "^3.53.0-build1",
     "@tiptap/extension-code-block-lowlight": "3.35.0",
+    "electron-updater": "^6.8.11",
     "highlight.js": "~11.11.0",
     "katex": "0.19.1",
     "lowlight": "^3.3.0",

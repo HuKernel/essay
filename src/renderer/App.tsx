@@ -29,6 +29,7 @@ import { removeNoteMetadata, type NoteMetadataKind } from "../shared/note-metada
 import { hasMarkdownFence, looksLikeMarkdown, markdownToDoc } from "../shared/markdown-doc";
 import { SHORTCUT_HINTS } from "../shared/shortcuts";
 import type { AppSettings, BackupEntry, BatchExportFormat, NoteRecord, NoteSummary } from "../shared/types";
+import { GITHUB_LATEST_RELEASE_URL, type AppUpdateState } from "../shared/update";
 import {
   DEFAULT_APP_SETTINGS,
   FONT_PRESETS,
@@ -79,6 +80,7 @@ import { InfoPanel } from "./components/InfoPanel";
 import { WorkspaceHome } from "./components/WorkspaceHome";
 import { DocumentListPage } from "./components/DocumentListPage";
 import { TopBar } from "./components/TopBar";
+import { UpdateBanner } from "./components/UpdateBanner";
 import { FindPanel } from "./components/FindPanel";
 import { FormatPanel } from "./components/FormatPanel";
 import { EditorArea } from "./components/EditorArea";
@@ -200,6 +202,9 @@ export default function App() {
   const [openTasks, setOpenTasks] = useState<OpenTask[]>([]);
   const [imageUrlDialog, setImageUrlDialog] = useState<{ draft: string } | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [updateState, setUpdateState] = useState<AppUpdateState | null>(null);
+  const [dismissedUpdateKey, setDismissedUpdateKey] = useState<string | null>(null);
+  const [manualUpdateBannerOpen, setManualUpdateBannerOpen] = useState(false);
   const [listSort, setListSort] = useState<"default" | "updated" | "created" | "title">(
     () => (window.localStorage.getItem("suiji.list-sort") as "default" | "updated" | "created" | "title" | null) ?? "default"
   );
@@ -1050,6 +1055,82 @@ export default function App() {
     });
     return dispose;
   }, []);
+
+  // 应用内更新状态订阅（GitHub Releases 发现新版 / 下载进度 / 就绪提示）
+  useEffect(() => {
+    let active = true;
+    void window.suiji.getUpdateState?.()
+      .then((next) => {
+        if (active && next) setUpdateState(next);
+      })
+      .catch(() => undefined);
+    const disposeState = window.suiji.onUpdateState?.((next) => setUpdateState(next));
+    const disposeMenu = window.suiji.onMenuCheckUpdates?.(() => {
+      setDismissedUpdateKey(null);
+      setManualUpdateBannerOpen(true);
+    });
+    return () => {
+      active = false;
+      disposeState?.();
+      disposeMenu?.();
+    };
+  }, []);
+
+  async function handleCheckUpdates(showBanner = true) {
+    setDismissedUpdateKey(null);
+    if (showBanner) setManualUpdateBannerOpen(true);
+    try {
+      const next = await window.suiji.checkForUpdates?.();
+      if (next) setUpdateState(next);
+    } catch {
+      // 主进程事件会同步错误状态
+    }
+  }
+
+  async function handleDownloadUpdate() {
+    setDismissedUpdateKey(null);
+    setManualUpdateBannerOpen(true);
+    try {
+      const next = await window.suiji.downloadUpdate?.();
+      if (next) setUpdateState(next);
+    } catch {
+      // 主进程事件会同步错误状态
+    }
+  }
+
+  async function handleInstallUpdate() {
+    try {
+      await window.suiji.installUpdate?.();
+    } catch {
+      // 主进程事件会同步错误状态
+    }
+  }
+
+  function handleOpenReleasePage() {
+    void window.suiji.openExternalLink(updateState?.releaseUrl || GITHUB_LATEST_RELEASE_URL);
+  }
+
+  function dismissUpdateBanner() {
+    if (updateState?.latestVersion) {
+      setDismissedUpdateKey(`${updateState.phase}:${updateState.latestVersion}`);
+    }
+    setManualUpdateBannerOpen(false);
+  }
+
+  function openUpdateBanner() {
+    setDismissedUpdateKey(null);
+    setManualUpdateBannerOpen(true);
+  }
+
+  const updateKey = updateState?.latestVersion ? `${updateState.phase}:${updateState.latestVersion}` : "";
+  const updateBannerVisible = Boolean(
+    updateState &&
+      !privacyLocked &&
+      !settingsOpen &&
+      ((updateState.phase === "available" && updateKey !== dismissedUpdateKey) ||
+        (updateState.phase === "downloaded" && updateKey !== dismissedUpdateKey) ||
+        (manualUpdateBannerOpen && updateState.phase !== "idle"))
+  );
 
   // 任务到期通知点击：跳转并滚动定位到任务块（复用子页面跳转管线）
   useEffect(() => {
@@ -2492,6 +2573,8 @@ export default function App() {
       <TopBar
           saveState={saveState}
           lastEditedText={activeNote ? docDateFormat.format(new Date(activeNote.updatedAt)) : ""}
+          updateState={updateState}
+          onOpenUpdate={openUpdateBanner}
           canGoBack={navBackStack.length > 0}
           onGoBack={goBackNote}
           canGoForward={navForwardStack.length > 0}
@@ -2908,6 +2991,11 @@ export default function App() {
           <SettingsModal
             settings={settings}
             settingsSaving={settingsSaving}
+            updateState={updateState}
+            onCheckUpdates={() => void handleCheckUpdates(false)}
+            onDownloadUpdate={() => void handleDownloadUpdate()}
+            onInstallUpdate={() => void handleInstallUpdate()}
+            onOpenReleasePage={handleOpenReleasePage}
             hotkeyDraft={hotkeyDraft}
             hotkeyStatus={hotkeyStatus}
             onHotkeyRecord={(event) => void handleHotkeyRecord(event)}
@@ -2988,6 +3076,16 @@ export default function App() {
           ) : null}
         </div>
       ) : null}
+
+      <UpdateBanner
+        updateState={updateState}
+        visible={updateBannerVisible}
+        onCheckAgain={() => void handleCheckUpdates(true)}
+        onDownload={() => void handleDownloadUpdate()}
+        onInstall={() => void handleInstallUpdate()}
+        onOpenRelease={handleOpenReleasePage}
+        onDismiss={dismissUpdateBanner}
+      />
 
       {privacyLocked ? (
         <PrivacyLock

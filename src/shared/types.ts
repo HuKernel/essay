@@ -48,6 +48,7 @@ export type AppSettings = {
   lineWidthAuto: boolean;
   lineHeight: number;
   trashRetentionDays: number;
+  autoCheckUpdates: boolean;
 };
 
 export type SettingsUpdatePayload = {
@@ -69,6 +70,7 @@ export type SettingsUpdatePayload = {
   lineWidthAuto: boolean;
   lineHeight: number;
   trashRetentionDays: number;
+  autoCheckUpdates: boolean;
   currentPrivacyPin?: string;
   privacyPin?: string;
   clearPrivacyPin?: boolean;

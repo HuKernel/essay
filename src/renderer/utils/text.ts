@@ -291,7 +291,8 @@ export function settingsPayload(settings: AppSettings, hotkey: string): Settings
     lineWidth: settings.lineWidth,
     lineWidthAuto: settings.lineWidthAuto,
     lineHeight: settings.lineHeight,
-    trashRetentionDays: settings.trashRetentionDays
+    trashRetentionDays: settings.trashRetentionDays,
+    autoCheckUpdates: settings.autoCheckUpdates !== false
   };
 }
 

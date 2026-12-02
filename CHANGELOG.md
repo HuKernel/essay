@@ -1,3 +1,7 @@
+## 0.9.126 - 2026-12-02
+
+- **GitHub Releases In-App Auto-Update & Notifications**: Integrated `electron-updater` targeting `HuKernel/essay` GitHub Releases (`package.json` `publish` config + repository metadata), adding silent background startup update checks (configurable via Settings「自动检查更新」), Help menu「检查更新...」trigger, tray desktop notifications when hidden, TopBar update status pill, floating `UpdateBanner` with release notes and live download progress, Settings version/update controls, safe dirty-note/DB flush before `quitAndInstall`, and graceful GitHub Release download fallback for Portable / unpackaged environments.
+
 ## 0.9.125 - 2026-12-02
 
 - **Collapsible Block Rebuild (Notion / Feishu Style)**: Redesigned `collapsibleBlock` from the ground up into a standard rich-text toggle container. Pressing `Enter` inside the collapsible body now creates normal paragraphs and continues lists/code blocks instead of forcing nested collapsible blocks, while pressing `Enter` twice on a trailing empty paragraph (or `Ctrl+Enter`) cleanly exits back outside the block.

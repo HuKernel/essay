@@ -90,6 +90,41 @@
   color: var(--danger-color);
 }
 
+.topbar-update-pill {
+  display: inline-flex;
+  height: 24px;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid color-mix(in srgb, var(--accent-color) 32%, var(--line-soft));
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 0 9px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-fast) ease,
+    border-color var(--motion-fast) ease,
+    filter var(--motion-fast) ease;
+}
+
+.topbar-update-pill:hover {
+  border-color: var(--accent-color);
+  background: var(--accent-soft-strong);
+}
+
+.topbar-update-pill.is-ready {
+  border-color: transparent;
+  background: linear-gradient(180deg, var(--accent-color) 0%, var(--accent-strong) 100%);
+  color: #f9f7f2;
+}
+
+.topbar-update-pill.is-ready:hover {
+  filter: brightness(1.06);
+}
+
 /* 顶栏兼做窗口拖拽区：交互控件单独排除 */
 .topbar {
   -webkit-app-region: drag;

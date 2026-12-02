@@ -8,6 +8,7 @@ type MenuChannel =
   | "menu:history"
   | "menu:settings"
   | "menu:shortcuts"
+  | "menu:check-updates"
   | "menu:find"
   | "menu:replace"
   | "menu:export-note"
@@ -18,6 +19,7 @@ type ShellCallbacks = {
   appQuit: () => void;
   hideWindow: () => void;
   onAbout: () => void;
+  onCheckUpdates?: () => void;
   onClipboardNote: () => Promise<NoteRecord | null>;
   reloadWindow: () => Promise<void>;
   sendMenu: (channel: MenuChannel, payload?: ExportPayload["format"] | BatchExportFormat | string) => void;
@@ -138,6 +140,14 @@ export function buildApplicationMenuTemplate(callbacks: ShellCallbacks): MenuIte
           accelerator: MENU_ACCELERATORS.shortcuts,
           click: () => callbacks.sendMenu("menu:shortcuts")
         },
+        ...(callbacks.onCheckUpdates
+          ? [
+              {
+                label: "检查更新...",
+                click: callbacks.onCheckUpdates
+              }
+            ]
+          : []),
         {
           label: "关于随记",
           click: callbacks.onAbout

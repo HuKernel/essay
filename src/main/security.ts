@@ -88,6 +88,7 @@ export const DEFAULT_SETTINGS: StoredSettings = {
   lineWidthAuto: true,
   lineHeight: 1.8,
   trashRetentionDays: 30,
+  autoCheckUpdates: true,
   privacyPinHash: null,
   privacyPinSalt: null,
   privacyPinKdf: null
@@ -150,6 +151,7 @@ export function publicSettings(settings: StoredSettings, activePrivacyPin: strin
     lineWidthAuto: settings.lineWidthAuto,
     lineHeight: settings.lineHeight,
     trashRetentionDays: settings.trashRetentionDays,
+    autoCheckUpdates: settings.autoCheckUpdates !== false,
     hasPrivacyPin: Boolean(settings.privacyPinHash && settings.privacyPinSalt)
   };
 }
@@ -207,6 +209,7 @@ export function sanitizeStoredSettings(raw: Partial<StoredSettings>): StoredSett
     trashRetentionDays: Number.isFinite(Number(raw.trashRetentionDays))
       ? Math.min(Math.max(Math.round(Number(raw.trashRetentionDays)), 0), 365)
       : 30,
+    autoCheckUpdates: raw.autoCheckUpdates !== false,
     privacyPinHash: typeof raw.privacyPinHash === "string" ? raw.privacyPinHash : null,
     privacyPinSalt: typeof raw.privacyPinSalt === "string" ? raw.privacyPinSalt : null,
     privacyPinKdf: raw.privacyPinKdf ? normalizeScryptKdfParams(raw.privacyPinKdf, LEGACY_PIN_KDF_PARAMS) : null

@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type { NoteSearchHit } from "../shared/search.js";
+import type { AppUpdateState } from "../shared/update.js";
 import type {
   AppSettings,
   BackupExportOptions,
@@ -73,6 +74,24 @@ const api = {
   hideWindow: () => ipcRenderer.invoke("window:hide") as Promise<void>,
   quit: () => ipcRenderer.invoke("app:quit") as Promise<void>,
   about: () => ipcRenderer.invoke("app:about") as Promise<void>,
+  getUpdateState: () => ipcRenderer.invoke("app:get-update-state") as Promise<AppUpdateState>,
+  checkForUpdates: () => ipcRenderer.invoke("app:check-for-updates", { silent: false }) as Promise<AppUpdateState>,
+  downloadUpdate: () => ipcRenderer.invoke("app:download-update") as Promise<AppUpdateState>,
+  installUpdate: () => ipcRenderer.invoke("app:install-update") as Promise<boolean>,
+  onUpdateState: (callback: (state: AppUpdateState) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, state: AppUpdateState) => callback(state);
+    ipcRenderer.on("app:update-state", listener);
+    return () => {
+      ipcRenderer.removeListener("app:update-state", listener);
+    };
+  },
+  onMenuCheckUpdates: (callback: () => void) => {
+    const listener = () => callback();
+    ipcRenderer.on("menu:check-updates", listener);
+    return () => {
+      ipcRenderer.removeListener("menu:check-updates", listener);
+    };
+  },
   onNewNote: (callback: () => void) => {
     const listener = () => callback();
     ipcRenderer.on("menu:new-note", listener);
