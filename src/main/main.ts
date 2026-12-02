@@ -63,6 +63,14 @@ import { toMarkdown } from "../shared/markdown.js";
 import { upgradeCollapsibleContent } from "../shared/content-upgrade.js";
 import { parseEncryptedExportBundle } from "../shared/encrypted-export.js";
 import { ASSET_URL_PREFIX, collectAssetFileNames } from "../shared/note-assets.js";
+import {
+  buildFtsQuery,
+  escapeSqlLike,
+  extractMatchSnippet,
+  needsSubstringFallback,
+  splitSearchTokens,
+  type NoteSearchHit
+} from "../shared/search.js";
 import type {
   AppSettings,
   BackupAttachment,
@@ -721,7 +729,7 @@ type NoteSummaryDbRow = {
   updated_at: string;
 };
 
-function noteSummaryFromDbRow(row: NoteSummaryDbRow): NoteSummary {
+function noteSummaryFromDbRow(row: NoteSummaryDbRow, meta?: NoteMetaRow): NoteSummary {
   return applyNoteMeta(
     {
       id: row.id,
@@ -740,7 +748,7 @@ function noteSummaryFromDbRow(row: NoteSummaryDbRow): NoteSummary {
       createdAt: row.created_at,
       updatedAt: row.updated_at
     },
-    loadNoteMeta(row.id)
+    meta ?? loadNoteMeta(row.id)
   );
 }
 
@@ -1369,13 +1377,14 @@ async function purgeBlankNotes() {
 
 async function listNoteSummaries(): Promise<NoteSummary[]> {
   await ensureNotesDatabaseReady();
+  const metaMap = loadAllNoteMeta();
   return sortNotes(
     dbRows<NoteSummaryDbRow>(
       `SELECT
         id, title, excerpt, tags_json, folder, favorite_at, archived_at, trashed_at,
         pinned_at, created_at, updated_at
       FROM notes`
-    ).map(noteSummaryFromDbRow)
+    ).map((row) => noteSummaryFromDbRow(row, metaMap.get(row.id)))
   ) as NoteSummary[];
 }
 
@@ -1497,15 +1506,6 @@ function startTaskReminderScheduler() {
   setInterval(() => void run(), 60 * 1000).unref();
 }
 
-function buildFtsQuery(query: string) {
-  return query
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean)
-    .map((token) => `"${token.replace(/"/g, '""')}"`)
-    .join(" AND ");
-}
-
 type BacklinkItem = { id: string; title: string; kind: "linked" | "unlinked" };
 
 async function listBacklinks(id: string): Promise<BacklinkItem[]> {
@@ -1532,22 +1532,62 @@ async function listBacklinks(id: string): Promise<BacklinkItem[]> {
   return items;
 }
 
-async function searchNoteIds(query: string): Promise<string[]> {
+async function searchNoteHits(rawQuery: string): Promise<NoteSearchHit[]> {
   try {
     await ensureNotesDatabaseReady();
   } catch {
     return [];
   }
-  const ftsQuery = buildFtsQuery(coerceString(query, "", 500));
+  const query = coerceString(rawQuery, "", 500).trim();
+  const ftsQuery = buildFtsQuery(query);
   if (!ftsQuery) return [];
+
+  const hits = new Map<string, string>();
   try {
-    return dbRows<{ id: string }>(
-      "SELECT id FROM notes_fts WHERE notes_fts MATCH ? ORDER BY bm25(notes_fts) LIMIT 1000",
+    const ftsRows = dbRows<{ id: string; snippet: string }>(
+      "SELECT id, snippet(notes_fts, 5, '', '', '…', 18) AS snippet FROM notes_fts WHERE notes_fts MATCH ? ORDER BY bm25(notes_fts) LIMIT 1000",
       [ftsQuery]
-    ).map((row) => row.id);
+    );
+    for (const row of ftsRows) {
+      hits.set(row.id, (row.snippet ?? "").replace(/\s+/g, " ").trim());
+    }
   } catch {
-    return [];
+    // FTS 查询语法异常时仍允许后续 LIKE 兜底继续工作
   }
+
+  // FTS5 unicode61 对中文长词组切分较粗，补充 LIKE 子串检索并用 extractMatchSnippet 补全命中摘要
+  const tokens = splitSearchTokens(query);
+  if (tokens.length > 0 && (needsSubstringFallback(query) || hits.size === 0)) {
+    try {
+      const clauses = tokens.map(
+        () => "(title LIKE ? ESCAPE '\\' OR excerpt LIKE ? ESCAPE '\\' OR tags_json LIKE ? ESCAPE '\\' OR folder LIKE ? ESCAPE '\\' OR plain_text LIKE ? ESCAPE '\\')"
+      );
+      const params: string[] = [];
+      for (const token of tokens) {
+        const like = `%${escapeSqlLike(token)}%`;
+        params.push(like, like, like, like, like);
+      }
+      const fallbackRows = dbRows<{ id: string; plain_text: string }>(
+        `SELECT id, plain_text FROM notes WHERE ${clauses.join(" AND ")} ORDER BY updated_at DESC LIMIT 1000`,
+        params
+      );
+      for (const row of fallbackRows) {
+        const snippet = extractMatchSnippet(row.plain_text ?? "", query);
+        if (!hits.has(row.id) || (!hits.get(row.id) && snippet)) {
+          hits.set(row.id, snippet || hits.get(row.id) || "");
+        }
+      }
+    } catch {
+      // 忽略兜底查询失败
+    }
+  }
+
+  return Array.from(hits.entries()).map(([id, snippet]) => ({ id, snippet }));
+}
+
+async function searchNoteIds(query: string): Promise<string[]> {
+  const hits = await searchNoteHits(query);
+  return hits.map((hit) => hit.id);
 }
 
 async function collectBackupAttachments(notes: NoteRecord[]): Promise<BackupAttachment[] | undefined> {
@@ -1803,7 +1843,6 @@ async function readNote(id: string): Promise<NoteRecord> {
   )[0];
   if (!row) throw new Error("Note not found");
   return applyNoteMeta(noteFromDbRow(row), loadNoteMeta(id));
-  return noteFromDbRow(row);
 }
 
 async function finalizeNoteWrite(id: string): Promise<NoteRecord> {
@@ -1961,7 +2000,7 @@ async function importMarkdownFile(filePath: string): Promise<NoteRecord> {
 async function importMarkdownNotes(): Promise<NoteRecord[]> {
   const result = mainWindow
     ? await dialog.showOpenDialog(mainWindow, {
-        title: "瀵煎叆 Markdown",
+        title: "导入 Markdown",
         properties: ["openFile", "multiSelections"],
         filters: [
           { name: "Markdown", extensions: ["md", "markdown", "txt"] },
@@ -1969,7 +2008,7 @@ async function importMarkdownNotes(): Promise<NoteRecord[]> {
         ]
       })
     : await dialog.showOpenDialog({
-        title: "瀵煎叆 Markdown",
+        title: "导入 Markdown",
         properties: ["openFile", "multiSelections"],
         filters: [
           { name: "Markdown", extensions: ["md", "markdown", "txt"] },
@@ -2661,6 +2700,7 @@ function registerIpc() {
   ipcMain.handle("notes:list-tasks", listTaskCandidateNotes);
   ipcMain.handle("notes:backlinks", (_event, id: string) => listBacklinks(id));
   ipcMain.handle("notes:search", (_event, query: string) => searchNoteIds(query));
+  ipcMain.handle("notes:search-hits", (_event, query: string) => searchNoteHits(query));
   ipcMain.handle("notes:create", createNote);
   ipcMain.handle("app:consume-open-files", async () => {
     const files = pendingOpenFiles;

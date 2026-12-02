@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
+import type { NoteSearchHit } from "../shared/search.js";
 import type {
   AppSettings,
   BackupExportOptions,
@@ -23,6 +24,7 @@ const api = {
   listBacklinks: (id: string) =>
     ipcRenderer.invoke("notes:backlinks", id) as Promise<Array<{ id: string; title: string; kind: "linked" | "unlinked" }>>,
   searchNotes: (query: string) => ipcRenderer.invoke("notes:search", query) as Promise<string[]>,
+  searchNoteHits: (query: string) => ipcRenderer.invoke("notes:search-hits", query) as Promise<NoteSearchHit[]>,
   createNote: () => ipcRenderer.invoke("notes:create") as Promise<NoteRecord>,
   saveNote: (note: NoteRecord) => ipcRenderer.invoke("notes:save", note) as Promise<NoteRecord>,
   togglePinNote: (id: string) => ipcRenderer.invoke("notes:toggle-pin", id) as Promise<NoteRecord>,

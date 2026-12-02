@@ -22,6 +22,7 @@ import { lowlight } from "./editor/code-highlight";
 import { BlockRefBlock, PageLinkBlock, requestOpenNote } from "./editor/craft-blocks";
 import { SafeAutolink } from "./safe-link";
 import { getBatchTrashTargets } from "./utils/note-selection";
+import { findMatchesInDoc } from "./utils/find";
 import { MathExtensions } from "./math-extension";
 import { removeNoteMetadata, type NoteMetadataKind } from "../shared/note-metadata";
 import { hasMarkdownFence, looksLikeMarkdown, markdownToDoc } from "../shared/markdown-doc";
@@ -172,6 +173,7 @@ export default function App() {
   const [findIndex, setFindIndex] = useState(0);
   const [findRegex, setFindRegex] = useState(false);
   const [ftsMatchedIds, setFtsMatchedIds] = useState<string[] | null>(null);
+  const [searchSnippets, setSearchSnippets] = useState<Record<string, string>>({});
   const [dataActionStatus, setDataActionStatus] = useState("");
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyEntries, setHistoryEntries] = useState<BackupEntry[]>([]);
@@ -1127,14 +1129,29 @@ export default function App() {
     const keyword = parseSearchSyntax(query).text;
     if (!keyword) {
       setFtsMatchedIds(null);
+      setSearchSnippets({});
       return;
     }
 
     let canceled = false;
     const timer = window.setTimeout(() => {
-      void window.suiji.searchNotes(keyword).then((ids) => {
-        if (!canceled) setFtsMatchedIds(ids);
-      });
+      if (typeof window.suiji.searchNoteHits === "function") {
+        void window.suiji.searchNoteHits(keyword).then((hits) => {
+          if (canceled) return;
+          setFtsMatchedIds(hits.map((hit) => hit.id));
+          const snippets: Record<string, string> = {};
+          for (const hit of hits) {
+            if (hit.snippet) snippets[hit.id] = hit.snippet;
+          }
+          setSearchSnippets(snippets);
+        });
+      } else {
+        void window.suiji.searchNotes(keyword).then((ids) => {
+          if (canceled) return;
+          setFtsMatchedIds(ids);
+          setSearchSnippets({});
+        });
+      }
     }, 120);
 
     return () => {
@@ -1440,42 +1457,7 @@ export default function App() {
       return [];
     }
 
-    const matches: FindMatch[] = [];
-    if (findRegex) {
-      let re: RegExp;
-      try {
-        re = new RegExp(query, "g");
-      } catch {
-        // 非法正则：清空匹配，等用户改完再试
-        setFindMatches([]);
-        setFindIndex(0);
-        return [];
-      }
-      editor.state.doc.descendants((node, pos) => {
-        if (!node.isText || !node.text) return;
-        re.lastIndex = 0;
-        let m: RegExpExecArray | null;
-        while ((m = re.exec(node.text)) !== null) {
-          if (m[0].length === 0) {
-            re.lastIndex += 1; // 零宽匹配前进防止死循环
-            continue;
-          }
-          matches.push({ from: pos + m.index, to: pos + m.index + m[0].length, captures: m.slice(1) });
-        }
-      });
-    } else {
-      const lowerQuery = query.toLowerCase();
-      editor.state.doc.descendants((node, pos) => {
-        if (!node.isText || !node.text) return;
-        const lowerText = node.text.toLowerCase();
-        let index = lowerText.indexOf(lowerQuery);
-        while (index >= 0) {
-          matches.push({ from: pos + index, to: pos + index + query.length });
-          index = lowerText.indexOf(lowerQuery, index + Math.max(query.length, 1));
-        }
-      });
-    }
-
+    const matches = findMatchesInDoc(editor.state.doc, query, findRegex);
     setFindMatches(matches);
     setFindIndex((current) => Math.min(current, Math.max(matches.length - 1, 0)));
     return matches;
@@ -1491,11 +1473,29 @@ export default function App() {
     if (!editor || matches.length === 0) return;
     const safeIndex = (index + matches.length) % matches.length;
     const match = matches[safeIndex];
+    const tr = editor.state.tr;
+    const $pos = editor.state.doc.resolve(match.from);
+    let expandedBlock = false;
+    for (let depth = 1; depth <= $pos.depth; depth += 1) {
+      const ancestor = $pos.node(depth);
+      const ancestorPos = $pos.before(depth);
+      if (ancestor.type.name === "collapsibleBlock" && ancestor.attrs.open === false) {
+        tr.setNodeMarkup(ancestorPos, undefined, { ...ancestor.attrs, open: true });
+        expandedBlock = true;
+      } else if (ancestor.type.name === "codeBlock") {
+        window.dispatchEvent(new CustomEvent("suiji:expand-code-block", { detail: { pos: ancestorPos } }));
+        expandedBlock = true;
+      }
+    }
     // 不抢占焦点：用户可以继续按 Enter 或修改关键词
-    const tr = editor.state.tr.setSelection(TextSelection.create(editor.state.doc, match.from, match.to));
+    tr.setSelection(TextSelection.create(tr.doc, match.from, match.to));
     editor.view.dispatch(tr);
     setFindIndex(safeIndex);
-    revealEditorPosition(match.from);
+    if (expandedBlock) {
+      window.requestAnimationFrame(() => revealEditorPosition(match.from));
+    } else {
+      revealEditorPosition(match.from);
+    }
   }
 
   function handleFindNext(direction: 1 | -1 = 1) {
@@ -2816,6 +2816,7 @@ export default function App() {
                 filteredNotes={filteredNotes}
                 activeId={activeId}
                 searchKeyword={searchKeyword}
+                searchSnippets={searchSnippets}
                 hasFilter={Boolean(query || selectedFolder || selectedTag)}
                 filterLabel={selectedTag ? `#${selectedTag}` : selectedFolder || undefined}
                 openTasks={openTasks}

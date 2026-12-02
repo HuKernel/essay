@@ -24,6 +24,7 @@ type DocumentListPageProps = {
   filteredNotes: NoteRecord[];
   activeId: string;
   searchKeyword: string;
+  searchSnippets?: Record<string, string>;
   hasFilter: boolean;
   filterLabel?: string;
   openTasks: OpenTask[];
@@ -471,7 +472,10 @@ export function DocumentListPage(props: DocumentListPageProps) {
                   </div>
                 ) : null}
                 <span className="note-excerpt">
-                  <HighlightedText text={note.excerpt || "空记录"} keyword={searchKeyword} />
+                  <HighlightedText
+                    text={(searchKeyword && props.searchSnippets?.[note.id]) || note.excerpt || "空记录"}
+                    keyword={searchKeyword}
+                  />
                 </span>
                 <span className="note-time">{formatTime(note.updatedAt)}</span>
               </div>

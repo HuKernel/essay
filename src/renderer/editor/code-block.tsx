@@ -104,7 +104,7 @@ function stopButtonEvent(event: React.MouseEvent) {
   event.stopPropagation();
 }
 
-function CodeBlockView({ node, updateAttributes }: NodeViewProps) {
+function CodeBlockView({ node, getPos, updateAttributes }: NodeViewProps) {
   const [copied, setCopied] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const languageWrapRef = useRef<HTMLDivElement | null>(null);
@@ -113,6 +113,17 @@ function CodeBlockView({ node, updateAttributes }: NodeViewProps) {
   const [collapsed, setCollapsed] = useState(() => lineCount > CODE_COLLAPSE_LINE_LIMIT);
   const language = typeof node.attrs.language === "string" ? node.attrs.language : "";
   const currentLabel = CODE_LANGUAGES.find(([value]) => value === language)?.[1] ?? "自动";
+
+  useEffect(() => {
+    const onExpand = (event: Event) => {
+      const targetPos = (event as CustomEvent<{ pos?: number }>).detail?.pos;
+      if (typeof targetPos === "number" && typeof getPos === "function" && getPos() === targetPos) {
+        setCollapsed(false);
+      }
+    };
+    window.addEventListener("suiji:expand-code-block", onExpand);
+    return () => window.removeEventListener("suiji:expand-code-block", onExpand);
+  }, [getPos]);
 
   useEffect(() => {
     if (!menuOpen) return;
