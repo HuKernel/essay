@@ -12,8 +12,9 @@ function cellBackgroundColorAttributes() {
       },
       renderHTML: (attributes: Record<string, unknown>) => {
         const color = attributes.backgroundColor;
+        // --cell-bg 供深色主题按比例混合，background-color 保证导出/复制出去的 HTML 仍有底色
         return isTableCellBackgroundColor(color)
-          ? { "data-cell-background": color, style: `background-color: ${color}` }
+          ? { "data-cell-background": color, style: `--cell-bg: ${color}; background-color: ${color}` }
           : {};
       }
     }

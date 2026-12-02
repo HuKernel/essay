@@ -131,9 +131,6 @@
   margin-right: auto;
 }
 
-.editor-surface .tableWrapper {
-  overflow-x: auto;
-}
 
 .editor-surface > *:first-child {
   margin-top: 0;
@@ -581,51 +578,90 @@
   transform: translateX(1px);
 }
 
-/* ---------- 表格 ---------- */
+/* ---------- 表格 ----------
+ * 结构：.tableWrapper（圆角外框 + 横向滚动）> table（collapse + border-style: hidden）
+ * border-style: hidden 让最外圈单元格边线全部让位给外框，合并单元格（colspan/rowspan）
+ * 时内部网格线依然精确，不会出现双线或缺线。
+ */
+
+.editor-surface .tableWrapper {
+  position: relative;
+  margin-top: 20px;
+  margin-bottom: 20px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--table-cell-bg);
+  scrollbar-width: thin;
+}
 
 .editor-surface table {
   width: 100%;
+  margin: 0;
   border-collapse: collapse;
+  border-style: hidden;
   table-layout: fixed;
-  margin: 24px 0;
-  overflow: hidden;
-  border: 1px solid var(--line-strong);
-  border-radius: 12px;
 }
 
 .editor-surface th,
 .editor-surface td {
-  min-width: 96px;
+  position: relative;
+  min-width: 80px;
   border: 1px solid var(--line-soft);
-  padding: 10px 12px;
+  padding: 8px 12px;
   vertical-align: top;
+  text-align: left;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
 }
 
 .editor-surface th {
   background: var(--surface-muted);
-  font-weight: 700;
+  color: var(--text-color);
+  font-weight: 600;
 }
 
-.editor-surface td {
-  background: var(--table-cell-bg);
+/* 表头行与正文之间用更清晰的分隔线 */
+.editor-surface tr:first-child > th {
+  border-bottom-color: var(--line-strong);
 }
 
 .editor-surface th > *,
 .editor-surface td > * {
+  margin-top: 0;
   margin-bottom: 0;
 }
 
-.editor-surface .selectedCell {
-  /* 使用 inset shadow，避免覆盖单元格自定义背景色 */
-  box-shadow: inset 0 0 0 999px rgba(47, 107, 87, 0.22);
+.editor-surface th > * + *,
+.editor-surface td > * + * {
+  margin-top: 6px;
+}
+
+/* 自定义单元格底色：浅色主题直接用色值；深色主题按透明度混合，避免浅底配浅字看不清 */
+.app-shell.theme-dark .editor-surface [data-cell-background] {
+  background-color: color-mix(in srgb, var(--cell-bg, transparent) 22%, transparent) !important;
+}
+
+/* 选中单元格：叠加半透明强调色，不覆盖单元格自身底色 */
+.editor-surface .selectedCell::after {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: color-mix(in srgb, var(--accent-color) 16%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-color) 45%, transparent);
+  content: "";
+  pointer-events: none;
 }
 
 .editor-surface .column-resize-handle {
   position: absolute;
   top: 0;
   right: -2px;
-  bottom: -2px;
-  width: 4px;
+  bottom: -1px;
+  z-index: 2;
+  width: 3px;
+  border-radius: 2px;
   background: var(--accent-color);
   pointer-events: none;
 }
@@ -899,31 +935,6 @@
 .editor-surface .code-block-copy:hover {
   background: rgba(255, 255, 255, 0.1);
   opacity: 1;
-}
-
-/* ---------- 表格列宽拖拽 ---------- */
-
-.editor-surface .column-resize-handle {
-  position: absolute;
-  right: -2px;
-  top: 0;
-  bottom: -2px;
-  width: 3px;
-  background: var(--accent-color);
-  pointer-events: none;
-}
-
-.editor-surface th,
-.editor-surface td {
-  position: relative;
-}
-
-.editor-surface .selectedCell::after {
-  position: absolute;
-  inset: 0;
-  background: var(--accent-soft);
-  content: "";
-  pointer-events: none;
 }
 
 /* ---------- Callout 提示块 ---------- */

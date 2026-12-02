@@ -273,21 +273,28 @@ export function EditorArea(props: EditorAreaProps) {
     setCtxMenu(null);
   }
 
-  /** 整表对齐：右键菜单是表格级操作，一次设置所有单元格文字对齐 */
+  /** 表格文字对齐：有多格选区（CellSelection）时只作用于选中单元格，否则作用于整张表 */
   function runSetTableAlign(align: "left" | "center" | "right") {
     if (!editor || !ctxMenu) return;
-    const from = ctxMenu.start;
-    const to = from + ctxMenu.node.nodeSize;
+    const tableFrom = ctxMenu.start;
+    const tableTo = tableFrom + ctxMenu.node.nodeSize;
+    const { selection } = editor.state;
+    const ranges =
+      selection instanceof CellSelection
+        ? selection.ranges.map((range) => ({ from: range.$from.pos, to: range.$to.pos }))
+        : [{ from: tableFrom, to: tableTo }];
     editor
       .chain()
       .focus()
       .command(({ tr, state }) => {
-        state.doc.nodesBetween(from, to, (node, pos) => {
-          if (node.type.name === "paragraph" || node.type.name === "heading") {
-            tr.setNodeMarkup(pos, undefined, { ...node.attrs, textAlign: align });
-          }
-          return true;
-        });
+        for (const range of ranges) {
+          state.doc.nodesBetween(range.from, range.to, (node, pos) => {
+            if (node.type.name === "paragraph" || node.type.name === "heading") {
+              tr.setNodeMarkup(pos, undefined, { ...node.attrs, textAlign: align });
+            }
+            return true;
+          });
+        }
         return true;
       })
       .run();
@@ -665,11 +672,15 @@ export function EditorArea(props: EditorAreaProps) {
                 <button type="button" role="menuitem" onMouseDown={keepEditorFocus} onClick={() => runTableCommand((c) => c.addColumnAfter())}>
                   <span>右侧插入列</span>
                 </button>
-                <button type="button" role="menuitem" onMouseDown={keepEditorFocus} onClick={() => runSelectedCellCommand((c) => c.toggleHeaderColumn())}>
-                  <span>切换首列表头</span>
-                </button>
                 <button type="button" role="menuitem" onMouseDown={keepEditorFocus} onClick={() => runTableCommand((c) => c.deleteColumn())}>
                   <span>删除本列</span>
+                </button>
+                <span className="block-ctx-label">表头</span>
+                <button type="button" role="menuitem" onMouseDown={keepEditorFocus} onClick={() => runSelectedCellCommand((c) => c.toggleHeaderRow())}>
+                  <span>切换首行表头</span>
+                </button>
+                <button type="button" role="menuitem" onMouseDown={keepEditorFocus} onClick={() => runSelectedCellCommand((c) => c.toggleHeaderColumn())}>
+                  <span>切换首列表头</span>
                 </button>
                 <span className="block-ctx-label">单元格合并</span>
                 <button
@@ -719,7 +730,7 @@ export function EditorArea(props: EditorAreaProps) {
                     清除
                   </button>
                 </span>
-                <span className="block-ctx-label">单元格文字对齐</span>
+                <span className="block-ctx-label">文字对齐（选中单元格 / 整表）</span>
                 <span className="block-ctx-move" role="group" aria-label="单元格对齐">
                   <button type="button" title="左对齐" aria-label="左对齐" onMouseDown={keepEditorFocus} onClick={() => runSetTableAlign("left")}>
                     <AlignLeft size={14} />

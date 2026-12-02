@@ -108,9 +108,29 @@ function renderTableCellHtml(node: JsonNode) {
   return `<${tag}${align}${rowspan}${style}>${(node.content ?? []).map(renderBlockHtml).join("") || "<p></p>"}</${tag}>`;
 }
 
+function renderTableColgroup(firstRow: JsonNode | undefined) {
+  const widths: Array<number | null> = [];
+  for (const cell of firstRow?.content ?? []) {
+    const span = typeof cell.attrs?.colspan === "number" && cell.attrs.colspan > 1 ? cell.attrs.colspan : 1;
+    const colwidth = Array.isArray(cell.attrs?.colwidth) ? cell.attrs.colwidth : [];
+    for (let index = 0; index < span; index += 1) {
+      const width = Number(colwidth[index]);
+      widths.push(Number.isFinite(width) && width > 0 ? Math.round(width) : null);
+    }
+  }
+  if (!widths.some((width) => width !== null)) return "";
+  return `<colgroup>${widths.map((width) => (width ? `<col style="width: ${width}px">` : "<col>")).join("")}</colgroup>`;
+}
+
 function renderTableHtml(node: JsonNode) {
   const rows = node.content ?? [];
-  return `<table><tbody>${rows.map(renderBlockHtml).join("")}</tbody></table>`;
+  const firstRow = rows[0];
+  // 首行全部为表头单元格时输出语义化 <thead>，便于阅读器/打印重复表头
+  const hasHeaderRow =
+    Boolean(firstRow?.content?.length) && (firstRow?.content ?? []).every((cell) => cell.type === "tableHeader");
+  const head = hasHeaderRow && firstRow ? `<thead>${renderBlockHtml(firstRow)}</thead>` : "";
+  const bodyRows = hasHeaderRow ? rows.slice(1) : rows;
+  return `<div class="table-wrap"><table>${renderTableColgroup(firstRow)}${head}<tbody>${bodyRows.map(renderBlockHtml).join("")}</tbody></table></div>`;
 }
 
 function renderBlockHtml(node: JsonNode): string {
@@ -411,30 +431,47 @@ export function buildHtmlExport(note: NoteRecord) {
       margin-top: 0;
     }
 
+    .table-wrap {
+      margin: 20px 0;
+      overflow-x: auto;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: #ffffff;
+    }
+
     table {
       width: 100%;
-      margin: 20px 0;
+      margin: 0;
       border-collapse: collapse;
+      border-style: hidden;
       table-layout: fixed;
     }
 
     th, td {
-      border: 1px solid var(--line);
-      padding: 9px 11px;
+      border: 1px solid #ebe3d4;
+      padding: 8px 12px;
       vertical-align: top;
+      text-align: left;
+      line-height: 1.65;
+      overflow-wrap: anywhere;
     }
 
     th {
-      background: #edf3f6;
-      font-weight: 700;
+      background: #f4efe5;
+      font-weight: 600;
     }
 
-    td {
-      background: #ffffff;
+    thead th {
+      border-bottom-color: var(--line);
     }
 
     th > *, td > * {
+      margin-top: 0;
       margin-bottom: 0;
+    }
+
+    th > * + *, td > * + * {
+      margin-top: 6px;
     }
 
     ul, ol {

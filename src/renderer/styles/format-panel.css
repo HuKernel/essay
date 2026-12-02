@@ -659,14 +659,61 @@
 
 .table-builder {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
-  align-items: end;
   gap: 8px;
   margin-top: 10px;
   border: 1px solid var(--line-soft);
   border-radius: 10px;
   background: var(--surface-soft);
-  padding: 9px;
+  padding: 10px;
+}
+
+/* 尺寸拾取网格：悬停预览 N×M，点击直接插入 */
+.table-builder-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--table-builder-cols, 10), minmax(0, 1fr));
+  gap: 3px;
+  width: 100%;
+  max-width: 250px;
+  justify-self: center;
+}
+
+.table-builder-cell {
+  aspect-ratio: 1;
+  min-width: 0;
+  border: 1px solid var(--line-soft);
+  border-radius: 3px;
+  background: var(--surface-raised);
+  padding: 0;
+  cursor: pointer;
+  transition:
+    border-color var(--motion-fast) ease,
+    background-color var(--motion-fast) ease;
+}
+
+.table-builder-cell.is-active {
+  border-color: var(--accent-color);
+  background: var(--accent-soft);
+}
+
+.table-builder-cell:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.table-builder-size {
+  color: var(--muted-text);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.table-builder-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+  border-top: 1px solid var(--line-soft);
+  padding-top: 8px;
 }
 
 .table-builder label {
@@ -676,7 +723,7 @@
   font-size: 11px;
 }
 
-.table-builder input {
+.table-builder input[type="number"] {
   height: 28px;
   min-width: 0;
   border: 1px solid var(--line-soft);
@@ -685,6 +732,19 @@
   color: var(--text-color);
   font-size: 12px;
   padding: 0 7px;
+}
+
+.table-builder .table-builder-header-toggle {
+  display: inline-flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.table-builder-header-toggle input {
+  margin: 0;
+  accent-color: var(--accent-color);
 }
 
 .table-builder-insert {
@@ -699,7 +759,7 @@
   font-size: 12px;
   font-weight: 650;
   white-space: nowrap;
-  padding: 0 9px;
+  padding: 0 12px;
 }
 
 .table-builder-insert:disabled {
@@ -708,9 +768,52 @@
 }
 
 .table-builder-hint {
-  grid-column: 1 / -1;
   color: var(--subtle-text);
   font-size: 11px;
+}
+
+/* ---------- 表格内工具（格式面板） ---------- */
+
+.table-tools-section {
+  display: grid;
+  gap: 6px;
+}
+
+.table-tools-caption {
+  color: var(--muted-text);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.table-tools-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+  gap: 6px;
+}
+
+.format-button.table-tools-button {
+  min-height: 34px;
+  gap: 6px;
+  padding: 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.format-button.table-tools-button svg {
+  flex: none;
+  color: var(--muted-text);
+}
+
+.format-button.table-tools-button:hover svg {
+  color: currentColor;
+}
+
+.format-button.table-tools-delete {
+  min-height: 34px;
+  margin-top: 4px;
+  gap: 6px;
+  font-size: 12px;
 }
 
 .format-panel-subgroup {

@@ -354,6 +354,39 @@ describe("table editing", () => {
     editor.destroy();
   });
 
+  it("exports a semantic, framed table with thead and column widths", () => {
+    const editor = createEditor();
+    const positions = cellPositions(editor);
+    editor.view.dispatch(editor.state.tr.setNodeAttribute(positions[0], "colwidth", [180]));
+    const html = exportNote(editor.getJSON());
+
+    expect(html).toContain('<div class="table-wrap"><table>');
+    expect(html).toContain('<colgroup><col style="width: 180px"><col></colgroup>');
+    expect(html).toMatch(/<thead><tr><th>.*abcd.*<\/th><th>.*efgh.*<\/th><\/tr><\/thead><tbody><tr><td>/);
+    editor.destroy();
+  });
+
+  it("keeps all rows in tbody when the first row is not a header row", () => {
+    const editor = createEditor({
+      type: "doc",
+      content: [{ type: "table", content: [{ type: "tableRow", content: [cell("a"), cell("b")] }] }]
+    });
+    const html = exportNote(editor.getJSON());
+    expect(html).not.toContain("<thead>");
+    expect(html).not.toContain("<colgroup>");
+    expect(html).toMatch(/<tbody><tr><td>.*a.*<\/td><td>.*b.*<\/td><\/tr><\/tbody>/);
+    editor.destroy();
+  });
+
+  it("exposes the cell color as a CSS variable for dark themes", () => {
+    const editor = createEditor();
+    const positions = cellPositions(editor);
+    editor.commands.setTextSelection(positions[2] + 2);
+    editor.commands.setCellAttribute("backgroundColor", "#fff3bf");
+    expect(editor.getHTML()).toContain("--cell-bg: #fff3bf");
+    editor.destroy();
+  });
+
   it("persists row height for editing and HTML export", () => {
     const editor = createEditor();
     let rowPos = -1;

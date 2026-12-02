@@ -2,6 +2,10 @@ import {
   AlignCenter,
   AlignLeft,
   AlignRight,
+  BetweenHorizontalEnd,
+  BetweenHorizontalStart,
+  BetweenVerticalEnd,
+  BetweenVerticalStart,
   Bold,
   Check,
   CheckSquare,
@@ -17,18 +21,26 @@ import {
   List,
   ListOrdered,
   Minus,
+  PanelLeft,
+  PanelTop,
   Sigma,
   Strikethrough,
   Table2,
+  TableCellsMerge,
+  TableCellsSplit,
+  Trash2,
   Underline as UnderlineIcon,
   X
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { Editor } from "@tiptap/react";
+import type { ChainedCommands, Editor } from "@tiptap/react";
 import { DOODLE_STYLES, type BlockFormat } from "../editor/block-format";
 import { FORMAT_COLORS, FONT_PRESETS, type FontPresetId } from "../constants";
 import { TABLE_CELL_COLORS } from "../../shared/table-cells";
 import { keepEditorFocus } from "./common";
+
+const TABLE_PICKER_ROWS = 8;
+const TABLE_PICKER_COLS = 10;
 
 type FormatPanelProps = {
   editor: Editor | null;
@@ -107,11 +119,55 @@ export function FormatPanel(props: FormatPanelProps) {
   const [doodleMenuOpen, setDoodleMenuOpen] = useState(false);
   const [tableRows, setTableRows] = useState("3");
   const [tableCols, setTableCols] = useState("3");
+  const [tableWithHeader, setTableWithHeader] = useState(true);
+  const [tablePickerHover, setTablePickerHover] = useState<{ rows: number; cols: number } | null>(null);
   const tableRowsValue = Number(tableRows);
   const tableColsValue = Number(tableCols);
   const validTableSize =
     Number.isInteger(tableRowsValue) && tableRowsValue >= 1 && tableRowsValue <= 100 &&
     Number.isInteger(tableColsValue) && tableColsValue >= 1 && tableColsValue <= 20;
+  const tableInsertDisabled = disabled || !editor || editor.isActive("table");
+  const previewRows = tablePickerHover?.rows ?? (validTableSize ? tableRowsValue : 0);
+  const previewCols = tablePickerHover?.cols ?? (validTableSize ? tableColsValue : 0);
+
+  function insertTable(rows: number, cols: number) {
+    if (!editor || tableInsertDisabled) return;
+    editor.chain().focus().insertTable({ rows, cols, withHeaderRow: tableWithHeader }).run();
+    setTablePickerHover(null);
+    onToggleTableBuilder();
+  }
+
+  /** 表格工具：按 行 / 列 / 单元格 / 表头 分组，图标 + 短文案，便于在窄面板中扫读 */
+  const tableToolGroups: Array<{
+    label: string;
+    items: Array<{ key: string; label: string; title: string; icon: React.ReactNode; run: (chain: ChainedCommands) => ChainedCommands }>;
+  }> = [
+    {
+      label: "行",
+      items: [
+        { key: "row-before", label: "上方插入", title: "在上方插入一行", icon: <BetweenHorizontalStart size={14} />, run: (c) => c.addRowBefore() },
+        { key: "row-after", label: "下方插入", title: "在下方插入一行", icon: <BetweenHorizontalEnd size={14} />, run: (c) => c.addRowAfter() },
+        { key: "row-delete", label: "删除行", title: "删除当前行", icon: <Minus size={14} />, run: (c) => c.deleteRow() }
+      ]
+    },
+    {
+      label: "列",
+      items: [
+        { key: "col-before", label: "左侧插入", title: "在左侧插入一列", icon: <BetweenVerticalStart size={14} />, run: (c) => c.addColumnBefore() },
+        { key: "col-after", label: "右侧插入", title: "在右侧插入一列", icon: <BetweenVerticalEnd size={14} />, run: (c) => c.addColumnAfter() },
+        { key: "col-delete", label: "删除列", title: "删除当前列", icon: <Minus size={14} />, run: (c) => c.deleteColumn() }
+      ]
+    },
+    {
+      label: "单元格与表头",
+      items: [
+        { key: "merge", label: "合并", title: "合并选中的单元格", icon: <TableCellsMerge size={14} />, run: (c) => c.mergeCells() },
+        { key: "split", label: "拆分", title: "拆分当前单元格", icon: <TableCellsSplit size={14} />, run: (c) => c.splitCell() },
+        { key: "header-row", label: "表头行", title: "切换首行表头", icon: <PanelTop size={14} />, run: (c) => c.toggleHeaderRow() },
+        { key: "header-col", label: "表头列", title: "切换首列表头", icon: <PanelLeft size={14} />, run: (c) => c.toggleHeaderColumn() }
+      ]
+    }
+  ];
 
   useEffect(() => {
     window.localStorage.setItem(CUSTOM_STYLES_KEY, JSON.stringify(customStyles));
@@ -404,45 +460,76 @@ export function FormatPanel(props: FormatPanelProps) {
         </div>
         {tableBuilderOpen ? (
           <div className="table-builder">
-            <label>
-              行数
-              <input
-                type="number"
-                min={1}
-                max={100}
-                value={tableRows}
-                aria-label="表格行数"
-                onChange={(event) => setTableRows(event.target.value)}
-              />
-            </label>
-            <label>
-              列数
-              <input
-                type="number"
-                min={1}
-                max={20}
-                value={tableCols}
-                aria-label="表格列数"
-                onChange={(event) => setTableCols(event.target.value)}
-              />
-            </label>
-            <button
-              type="button"
-              className="table-builder-insert"
-              onMouseDown={keepEditorFocus}
-              disabled={disabled || !editor || editor.isActive("table") || !validTableSize}
-              onClick={() => {
-                if (!editor) return;
-                editor
-                  .chain()
-                  .focus()
-                  .insertTable({ rows: Number(tableRows), cols: Number(tableCols), withHeaderRow: true })
-                  .run();
-                onToggleTableBuilder();
-              }}
+            <div
+              className="table-builder-grid"
+              role="group"
+              aria-label="拖选表格尺寸"
+              style={{ "--table-builder-cols": TABLE_PICKER_COLS } as React.CSSProperties}
+              onMouseLeave={() => setTablePickerHover(null)}
             >
-              插入 {tableRows} 行 × {tableCols} 列
-            </button>
+              {Array.from({ length: TABLE_PICKER_ROWS * TABLE_PICKER_COLS }, (_, index) => {
+                const row = Math.floor(index / TABLE_PICKER_COLS) + 1;
+                const col = (index % TABLE_PICKER_COLS) + 1;
+                const active = row <= previewRows && col <= previewCols;
+                return (
+                  <button
+                    key={index}
+                    type="button"
+                    tabIndex={-1}
+                    className={active ? "table-builder-cell is-active" : "table-builder-cell"}
+                    aria-label={`插入 ${row} 行 × ${col} 列表格`}
+                    disabled={tableInsertDisabled}
+                    onMouseDown={keepEditorFocus}
+                    onMouseEnter={() => setTablePickerHover({ rows: row, cols: col })}
+                    onClick={() => insertTable(row, col)}
+                  />
+                );
+              })}
+            </div>
+            <span className="table-builder-size">
+              {tablePickerHover ? `${previewRows} 行 × ${previewCols} 列` : "移动鼠标选择尺寸，或在下方输入"}
+            </span>
+            <div className="table-builder-fields">
+              <label>
+                行数
+                <input
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={tableRows}
+                  aria-label="表格行数"
+                  onChange={(event) => setTableRows(event.target.value)}
+                />
+              </label>
+              <label>
+                列数
+                <input
+                  type="number"
+                  min={1}
+                  max={20}
+                  value={tableCols}
+                  aria-label="表格列数"
+                  onChange={(event) => setTableCols(event.target.value)}
+                />
+              </label>
+              <button
+                type="button"
+                className="table-builder-insert"
+                onMouseDown={keepEditorFocus}
+                disabled={tableInsertDisabled || !validTableSize}
+                onClick={() => insertTable(tableRowsValue, tableColsValue)}
+              >
+                插入
+              </button>
+              <label className="table-builder-header-toggle">
+                <input
+                  type="checkbox"
+                  checked={tableWithHeader}
+                  onChange={(event) => setTableWithHeader(event.target.checked)}
+                />
+                首行作为表头
+              </label>
+            </div>
             {editor?.isActive("table") ? <span className="table-builder-hint">已位于表格内；请把光标移到表格外部再插入新表格</span> : null}
           </div>
         ) : null}
@@ -664,96 +751,26 @@ export function FormatPanel(props: FormatPanelProps) {
       {tableToolbarVisible && editor ? (
         <div className="format-panel-group">
           <span className="format-panel-label">表格</span>
-          <div className="format-grid">
-            <button
-              type="button"
-              className="format-button"
-              onMouseDown={keepEditorFocus}
-              onClick={() => onRunTableCommand(() => editor.chain().focus().addRowBefore().run())}
-            >
-              上插行
-            </button>
-            <button
-              type="button"
-              className="format-button"
-              onMouseDown={keepEditorFocus}
-              onClick={() => onRunTableCommand(() => editor.chain().focus().addRowAfter().run())}
-            >
-              下插行
-            </button>
-            <button
-              type="button"
-              className="format-button"
-              onMouseDown={keepEditorFocus}
-              onClick={() => onRunTableCommand(() => editor.chain().focus().addColumnBefore().run())}
-            >
-              左插列
-            </button>
-            <button
-              type="button"
-              className="format-button"
-              onMouseDown={keepEditorFocus}
-              onClick={() => onRunTableCommand(() => editor.chain().focus().addColumnAfter().run())}
-            >
-              右插列
-            </button>
-            <button
-              type="button"
-              className="format-button"
-              onMouseDown={keepEditorFocus}
-              onClick={() => onRunTableCommand(() => editor.chain().focus().deleteRow().run())}
-            >
-              删行
-            </button>
-            <button
-              type="button"
-              className="format-button"
-              onMouseDown={keepEditorFocus}
-              onClick={() => onRunTableCommand(() => editor.chain().focus().deleteColumn().run())}
-            >
-              删列
-            </button>
-            <button
-              type="button"
-              className="format-button"
-              onMouseDown={keepEditorFocus}
-              onClick={() => onRunTableCommand(() => editor.chain().focus().mergeCells().run())}
-            >
-              合并所选
-            </button>
-            <button
-              type="button"
-              className="format-button"
-              onMouseDown={keepEditorFocus}
-              onClick={() => onRunTableCommand(() => editor.chain().focus().splitCell().run())}
-            >
-              拆分单元格
-            </button>
-            <button
-              type="button"
-              className="format-button"
-              onMouseDown={keepEditorFocus}
-              onClick={() => onRunTableCommand(() => editor.chain().focus().toggleHeaderRow().run())}
-            >
-              表头行
-            </button>
-            <button
-              type="button"
-              className="format-button"
-              onMouseDown={keepEditorFocus}
-              onClick={() => onRunTableCommand(() => editor.chain().focus().toggleHeaderColumn().run())}
-            >
-              首列表头
-            </button>
-            <button
-              type="button"
-              className="format-button danger"
-              onMouseDown={keepEditorFocus}
-              onClick={() => onRunTableCommand(() => editor.chain().focus().deleteTable().run())}
-            >
-              删表
-            </button>
-          </div>
+          {tableToolGroups.map((group) => (
+            <div key={group.label} className="table-tools-section" role="group" aria-label={`表格${group.label}`}>
+              <span className="table-tools-caption">{group.label}</span>
+              <div className="table-tools-grid">
+                {group.items.map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    className="format-button table-tools-button"
+                    title={item.title}
+                    onMouseDown={keepEditorFocus}
+                    onClick={() => onRunTableCommand(() => item.run(editor.chain().focus()).run())}
+                  >
+                    {item.icon}
+                    <span>{item.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ))}
           <div className="format-panel-subgroup" aria-label="单元格背景色">
             <span className="format-panel-label">单元格底色</span>
             <div className="format-color-grid table-color-grid">
@@ -779,6 +796,15 @@ export function FormatPanel(props: FormatPanelProps) {
               </button>
             </div>
           </div>
+          <button
+            type="button"
+            className="format-button danger table-tools-delete"
+            onMouseDown={keepEditorFocus}
+            onClick={() => onRunTableCommand(() => editor.chain().focus().deleteTable().run())}
+          >
+            <Trash2 size={14} />
+            删除整个表格
+          </button>
         </div>
       ) : null}
     </aside>
