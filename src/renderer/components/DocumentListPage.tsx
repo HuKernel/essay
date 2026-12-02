@@ -39,6 +39,7 @@ type DocumentListPageProps = {
   onDeleteNote: (id: string) => void;
   onRestoreNote: (id: string) => void;
   onPurgeNote: (id: string) => void;
+  onEmptyTrash?: () => void;
   onBatchDelete: (ids: string[]) => void;
   selectionScope: string;
   batchBusy: boolean;
@@ -83,6 +84,7 @@ export function DocumentListPage(props: DocumentListPageProps) {
     onDeleteNote,
     onRestoreNote,
     onPurgeNote,
+    onEmptyTrash,
     onBatchDelete,
     selectionScope,
     batchBusy
@@ -161,6 +163,15 @@ export function DocumentListPage(props: DocumentListPageProps) {
         ) : null}
         <span>{viewMode === "tasks" ? openTasks.length : filteredNotes.length} 篇</span>
       </div>
+
+      {viewMode === "trash" && filteredNotes.length > 0 && onEmptyTrash ? (
+        <div className="doc-list-batchbar">
+          <button type="button" className="is-danger" disabled={batchBusy} onClick={onEmptyTrash}>
+            <Trash2 size={13} />
+            清空回收站
+          </button>
+        </div>
+      ) : null}
 
       {canBatchTrash(viewMode) ? (
         <div className="doc-list-batchbar">

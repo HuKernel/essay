@@ -7,13 +7,15 @@ import type {
   BackupEntry,
   BatchExportFormat,
   BatchExportRequest,
+  CleanupAssetsResult,
   EncryptedExportImportOptions,
   EncryptedExportImportResult,
   ExportPayload,
   NoteRecord,
   NoteSummary,
   RestoreResult,
-  SettingsUpdatePayload
+  SettingsUpdatePayload,
+  StorageStats
 } from "../shared/types.js";
 
 const api = {
@@ -40,6 +42,9 @@ const api = {
   deleteNotes: (ids: string[]) => ipcRenderer.invoke("notes:delete-batch", ids) as Promise<string[]>,
   restoreNote: (id: string) => ipcRenderer.invoke("notes:restore", id) as Promise<NoteRecord>,
   purgeNote: (id: string) => ipcRenderer.invoke("notes:purge", id) as Promise<void>,
+  emptyTrash: () => ipcRenderer.invoke("notes:empty-trash") as Promise<number>,
+  getStorageStats: () => ipcRenderer.invoke("notes:storage-stats") as Promise<StorageStats>,
+  cleanupOrphanAssets: () => ipcRenderer.invoke("notes:cleanup-assets") as Promise<CleanupAssetsResult>,
   renameTag: (from: string, to: string) => ipcRenderer.invoke("notes:rename-tag", from, to) as Promise<number>,
   listNoteBackups: (id: string) => ipcRenderer.invoke("notes:list-backups", id) as Promise<BackupEntry[]>,
   restoreNoteBackup: (id: string, fileName: string) =>

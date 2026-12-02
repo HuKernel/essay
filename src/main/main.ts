@@ -79,6 +79,7 @@ import type {
   BackupImportOptions,
   BatchExportRequest,
   BatchExportFormat,
+  CleanupAssetsResult,
   EncryptedExportImportOptions,
   EncryptedExportImportResult,
   ExportPayload,
@@ -87,7 +88,8 @@ import type {
   NoteSummary,
   RestoreFailure,
   RestoreResult,
-  SettingsUpdatePayload
+  SettingsUpdatePayload,
+  StorageStats
 } from "../shared/types.js";
 
 const NOTE_ID_PATTERN = /^[a-f0-9-]{36}$/i;
@@ -2199,17 +2201,129 @@ async function purgeNote(id: string) {
   void pruneBackups();
 }
 
-// 附件只在没有其它记录引用时才删除，避免同一图片被多篇记录复用时误删
+const ORPHAN_ASSET_GRACE_MS = 5 * 60_000;
+
+function collectReferencedAttachmentNames(): Set<string> {
+  const referenced = new Set<string>();
+  const contentRows = dbRows<{ content_json: string }>("SELECT content_json FROM notes");
+  for (const row of contentRows) {
+    try {
+      const content = JSON.parse(row.content_json) as NoteRecord["content"];
+      for (const name of collectAssetFileNames(content)) referenced.add(name);
+    } catch {
+      // ignore malformed content_json
+    }
+  }
+  const coverRows = dbRows<{ cover_asset: string }>("SELECT cover_asset FROM note_meta WHERE cover_asset IS NOT NULL");
+  for (const row of coverRows) {
+    if (row.cover_asset) referenced.add(row.cover_asset);
+  }
+  return referenced;
+}
+
+// 附件只在没有其它记录引用时才删除，避免同一图片或封面被多篇记录复用时误删
 async function cleanupUnreferencedAssets(candidates: Set<string>) {
   if (candidates.size === 0) return;
-  const referenced = new Set<string>();
-  for (const item of await listNotes()) {
-    for (const name of collectAssetFileNames(item.content)) referenced.add(name);
-  }
+  const referenced = collectReferencedAttachmentNames();
   for (const name of candidates) {
     if (referenced.has(name)) continue;
     await fs.rm(path.join(attachmentsDir, path.basename(name)), { force: true }).catch(() => undefined);
   }
+}
+
+async function emptyTrash(): Promise<number> {
+  await ensureNotesDatabaseReady();
+  const trashed = dbRows<{ id: string; content_json: string }>(
+    "SELECT id, content_json FROM notes WHERE trashed_at IS NOT NULL"
+  );
+  if (trashed.length === 0) return 0;
+
+  const assetCandidates = new Set<string>();
+  for (const row of trashed) {
+    await backupExistingNote(row.id, "purged");
+    try {
+      const content = JSON.parse(row.content_json) as NoteRecord["content"];
+      for (const name of collectAssetFileNames(content)) assetCandidates.add(name);
+    } catch {
+      // ignore
+    }
+    dbExec("DELETE FROM notes_fts WHERE id = ?", [row.id]);
+    dbExec("DELETE FROM note_meta WHERE id = ?", [row.id]);
+    dbExec("DELETE FROM notes WHERE id = ?", [row.id]);
+    await fs.rm(notePath(row.id), { force: true }).catch(() => undefined);
+  }
+  notesDbDirty = true;
+  await persistNotesDatabase();
+  await cleanupUnreferencedAssets(assetCandidates);
+  void pruneBackups();
+  return trashed.length;
+}
+
+async function listOrphanAttachmentFiles() {
+  const referenced = collectReferencedAttachmentNames();
+  const entries = await fs.readdir(attachmentsDir, { withFileTypes: true }).catch(() => []);
+  const cutoff = Date.now() - ORPHAN_ASSET_GRACE_MS;
+  let totalCount = 0;
+  let totalBytes = 0;
+  const orphans: Array<{ name: string; filePath: string; size: number }> = [];
+
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    const filePath = path.join(attachmentsDir, entry.name);
+    const stat = await fs.stat(filePath).catch(() => null);
+    if (!stat) continue;
+    totalCount += 1;
+    totalBytes += stat.size;
+    if (!referenced.has(entry.name) && stat.mtimeMs < cutoff) {
+      orphans.push({ name: entry.name, filePath, size: stat.size });
+    }
+  }
+  return { totalCount, totalBytes, orphans };
+}
+
+async function getStorageStats(): Promise<StorageStats> {
+  await ensureNotesDatabaseReady();
+  const counts = dbRows<{ total: number; trashed: number }>(
+    "SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN trashed_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS trashed FROM notes"
+  )[0] ?? { total: 0, trashed: 0 };
+  const { totalCount, totalBytes, orphans } = await listOrphanAttachmentFiles();
+  const backupEntries = await fs.readdir(backupsDir, { withFileTypes: true }).catch(() => []);
+  let backupCount = 0;
+  let backupBytes = 0;
+  for (const entry of backupEntries) {
+    if (!entry.isFile()) continue;
+    const stat = await fs.stat(path.join(backupsDir, entry.name)).catch(() => null);
+    if (!stat) continue;
+    backupCount += 1;
+    backupBytes += stat.size;
+  }
+  return {
+    noteCount: counts.total,
+    trashedCount: counts.trashed,
+    attachmentCount: totalCount,
+    attachmentBytes: totalBytes,
+    orphanAttachmentCount: orphans.length,
+    orphanAttachmentBytes: orphans.reduce((sum, item) => sum + item.size, 0),
+    backupCount,
+    backupBytes
+  };
+}
+
+async function cleanupOrphanAssets(): Promise<CleanupAssetsResult> {
+  await ensureNotesDatabaseReady();
+  const { orphans } = await listOrphanAttachmentFiles();
+  let deletedCount = 0;
+  let freedBytes = 0;
+  for (const item of orphans) {
+    try {
+      await fs.rm(item.filePath, { force: true });
+      deletedCount += 1;
+      freedBytes += item.size;
+    } catch {
+      // 忽略单文件占用失败
+    }
+  }
+  return { deletedCount, freedBytes };
 }
 
 // 回收站超过保留天数的记录启动时彻底删除；0 表示不自动清理
@@ -2733,6 +2847,9 @@ function registerIpc() {
   ipcMain.handle("notes:delete-batch", (_event, ids: string[]) => deleteNotes(ids));
   ipcMain.handle("notes:restore", (_event, id: string) => restoreNote(id));
   ipcMain.handle("notes:purge", (_event, id: string) => purgeNote(id));
+  ipcMain.handle("notes:empty-trash", emptyTrash);
+  ipcMain.handle("notes:storage-stats", getStorageStats);
+  ipcMain.handle("notes:cleanup-assets", cleanupOrphanAssets);
   ipcMain.handle("notes:rename-tag", async (_event, rawFrom: unknown, rawTo: unknown) => {
     const from = coerceString(rawFrom, "", 100).trim();
     const to = coerceString(rawTo, "", 100).trim();

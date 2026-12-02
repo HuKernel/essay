@@ -26,7 +26,7 @@ function tokenAttr(token: MarkdownToken, name: string) {
 
 function cloneMarks(marks: JSONContent["marks"]) {
   return marks?.length
-    ? marks.map((mark) => ({ ...mark, attrs: mark.attrs ? { ...mark.attrs } : undefined }))
+    ? marks.map((mark) => (mark.attrs ? { ...mark, attrs: { ...mark.attrs } } : { ...mark }))
     : undefined;
 }
 
@@ -37,6 +37,27 @@ function pushTextNode(target: JSONContent[], text: string, marks: JSONContent["m
     text,
     marks: cloneMarks(marks)
   });
+}
+
+function pushFormattedText(target: JSONContent[], text: string, marks: JSONContent["marks"]) {
+  if (!text) return;
+  const pattern = /==([^=\n]+)==|<u>([^<\n]+)<\/u>/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      pushTextNode(target, text.slice(lastIndex, match.index), marks);
+    }
+    if (match[1] !== undefined) {
+      pushTextNode(target, match[1], [...(marks ?? []), { type: "highlight" }]);
+    } else if (match[2] !== undefined) {
+      pushTextNode(target, match[2], [...(marks ?? []), { type: "underline" }]);
+    }
+    lastIndex = pattern.lastIndex;
+  }
+  if (lastIndex < text.length) {
+    pushTextNode(target, text.slice(lastIndex), marks);
+  }
 }
 
 function parseInlineTokens(tokens: MarkdownToken[] = []) {
@@ -58,7 +79,7 @@ function parseInlineTokens(tokens: MarkdownToken[] = []) {
           if (seg.type === "math") {
             nodes.push({ type: "mathInline", attrs: { latex: seg.latex } });
           } else {
-            pushTextNode(nodes, seg.text, marks);
+            pushFormattedText(nodes, seg.text, marks);
           }
         }
         break;
@@ -160,6 +181,32 @@ function consumeTaskMarker(paragraph: JSONContent) {
   return { checked: match[1].toLowerCase() === "x" };
 }
 
+function tryExtractCallout(nodes: JSONContent[]): JSONContent | null {
+  const first = nodes[0];
+  if (!first || first.type !== "paragraph" || !first.content?.length) return null;
+  const firstInline = first.content[0];
+  if (firstInline?.type !== "text" || typeof firstInline.text !== "string") return null;
+  const match = firstInline.text.match(/^\[!(NOTE|INFO|TIP|WARNING|DANGER)\](?:[ \t]*|$)/i);
+  if (!match) return null;
+
+  const rawType = match[1].toLowerCase();
+  const calloutType = rawType === "note" ? "info" : rawType;
+  const restText = firstInline.text.slice(match[0].length);
+  const nextInline = restText
+    ? [{ ...firstInline, text: restText }, ...first.content.slice(1)]
+    : first.content.slice(1);
+  // 若标记后紧跟硬换行（如 `> [!INFO]\n> 内容`），剥离该换行避免首行空一行
+  const trimmedInline = nextInline[0]?.type === "hardBreak" ? nextInline.slice(1) : nextInline;
+  const bodyNodes = trimmedInline.length
+    ? [{ ...first, content: trimmedInline }, ...nodes.slice(1)]
+    : nodes.slice(1);
+  return {
+    type: "callout",
+    attrs: { calloutType },
+    content: bodyNodes.length ? bodyNodes : [{ type: "paragraph" }]
+  };
+}
+
 function parseTable(tokens: MarkdownToken[], startIndex: number) {
   const rows: JSONContent[] = [];
   let index = startIndex + 1;
@@ -258,6 +305,11 @@ function parseBlocks(
         const fullText = children
           .map((t) => (t.type === "softbreak" || t.type === "hardbreak" ? "\n" : (t.content ?? "")))
           .join("");
+        if (/^\s*<!--\s*pagebreak\s*-->\s*$/i.test(fullText)) {
+          nodes.push({ type: "pageBreak" });
+          index += 3;
+          break;
+        }
         const blockMatch = fullText.match(/^\s*\$\$([\s\S]+?)\$\$\s*$/);
         if (blockMatch) {
           nodes.push({ type: "mathBlock", attrs: { latex: blockMatch[1].trim() } });
@@ -270,10 +322,13 @@ function parseBlocks(
       }
       case "blockquote_open": {
         const result = parseBlocks(tokens, index + 1, "blockquote_close");
-        nodes.push({
-          type: "blockquote",
-          content: result.nodes
-        });
+        const calloutNode = tryExtractCallout(result.nodes);
+        nodes.push(
+          calloutNode ?? {
+            type: "blockquote",
+            content: result.nodes
+          }
+        );
         index = result.nextIndex;
         break;
       }

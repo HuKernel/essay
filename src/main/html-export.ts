@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import fsPromises from "node:fs/promises";
 import path from "node:path";
 import katex from "katex";
 import { ASSET_URL_PREFIX } from "../shared/note-assets.js";
@@ -133,14 +134,21 @@ function renderTableHtml(node: JsonNode) {
   return `<div class="table-wrap"><table>${renderTableColgroup(firstRow)}${head}<tbody>${bodyRows.map(renderBlockHtml).join("")}</tbody></table></div>`;
 }
 
+function textAlignCss(node: JsonNode): string {
+  const align = node.attrs?.textAlign;
+  return align === "left" || align === "center" || align === "right" || align === "justify"
+    ? ` style="text-align: ${align}"`
+    : "";
+}
+
 function renderBlockHtml(node: JsonNode): string {
   const children = node.content ?? [];
   switch (node.type) {
     case "paragraph":
-      return `<p>${children.map(renderInlineHtml).join("") || "<br>"}</p>`;
+      return `<p${textAlignCss(node)}>${children.map(renderInlineHtml).join("") || "<br>"}</p>`;
     case "heading": {
       const level = Math.min(Math.max(Number(node.attrs?.level) || 1, 1), 4);
-      return `<h${level}>${children.map(renderInlineHtml).join("")}</h${level}>`;
+      return `<h${level}${textAlignCss(node)}>${children.map(renderInlineHtml).join("")}</h${level}>`;
     }
     case "bulletList":
       return `<ul>${children.map(renderListItemHtml).join("")}</ul>`;
@@ -159,12 +167,26 @@ function renderBlockHtml(node: JsonNode): string {
     case "callout": {
       const calloutType = String(node.attrs?.calloutType ?? "info");
       const safeCalloutType = CALLOUT_TYPES.has(calloutType) ? calloutType : "info";
-      return `<blockquote data-callout="${safeCalloutType}">${children.map(renderBlockHtml).join("")}</blockquote>`;
+      return `<blockquote class="callout callout-${safeCalloutType}" data-callout="${safeCalloutType}">${children.map(renderBlockHtml).join("")}</blockquote>`;
     }
     case "codeBlock":
       return `<pre><code>${escapeHtml(node.textContent || children.map(renderInlineHtml).join(""))}</code></pre>`;
     case "horizontalRule":
       return "<hr>";
+    case "pageBreak":
+      return '<div data-type="page-break" class="page-break"></div>';
+    case "blockGroup":
+      return `<div data-type="block-group" class="block-group">${children.map(renderBlockHtml).join("")}</div>`;
+    case "pageLink": {
+      const title = escapeHtml(String(node.attrs?.title || "未命名子页面"));
+      const emoji = node.attrs?.emoji ? `<span class="page-link-emoji">${escapeHtml(String(node.attrs.emoji))}</span> ` : "";
+      return `<div class="page-link-card" data-page-link="${escapeHtmlAttribute(String(node.attrs?.noteId ?? ""))}">${emoji}<strong>${title}</strong><span>子页面</span></div>`;
+    }
+    case "blockRef": {
+      const text = escapeHtml(String(node.attrs?.text ?? ""));
+      const refTitle = escapeHtml(String(node.attrs?.refTitle || "未命名记录"));
+      return `<blockquote class="block-ref-card" data-block-ref="${escapeHtmlAttribute(String(node.attrs?.refNoteId ?? ""))}"><p>${text}</p><footer>—— ${refTitle}</footer></blockquote>`;
+    }
     case "image": {
       const src = safeHtmlUrl(node.attrs?.src);
       if (!src) return "";
@@ -225,9 +247,9 @@ export async function inlineAssetImages(
       if (src.startsWith(ASSET_URL_PREFIX)) {
         const fileName = path.basename(decodeURIComponent(src.slice(ASSET_URL_PREFIX.length)));
         const ext = path.extname(fileName).slice(1).toLowerCase() || "png";
-        const mime = ext === "jpg" ? "image/jpeg" : `image/${ext}`;
+        const mime = ext === "svg" ? "image/svg+xml" : ext === "jpg" ? "image/jpeg" : `image/${ext}`;
         try {
-          const buffer = fs.readFileSync(path.join(attachmentsDir, fileName));
+          const buffer = await fsPromises.readFile(path.join(attachmentsDir, fileName));
           if (node.attrs) node.attrs.src = `data:${mime};base64,${buffer.toString("base64")}`;
         } catch {
           // 附件丢失时保留原引用，导出照常进行
@@ -537,6 +559,74 @@ export function buildHtmlExport(note: NoteRecord) {
       background: var(--line);
     }
 
+    .page-break {
+      margin: 24px 0;
+      border: 0;
+      border-top: 1px dashed var(--line);
+      page-break-after: always;
+      break-after: page;
+    }
+
+    .callout {
+      border-radius: 10px;
+      padding: 12px 16px;
+      border-left-width: 4px;
+    }
+
+    .callout-info {
+      background: #edf5ff;
+      border-left-color: #2563eb;
+      color: var(--ink);
+    }
+
+    .callout-tip {
+      background: #eefaf3;
+      border-left-color: #16a34a;
+      color: var(--ink);
+    }
+
+    .callout-warning {
+      background: #fff8e6;
+      border-left-color: #d97706;
+      color: var(--ink);
+    }
+
+    .callout-danger {
+      background: #fef2f2;
+      border-left-color: #dc2626;
+      color: var(--ink);
+    }
+
+    .block-group {
+      margin: 14px 0;
+      padding-left: 14px;
+      border-left: 2px solid var(--line);
+    }
+
+    .page-link-card {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin: 12px 0;
+      padding: 10px 14px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: #faf6ee;
+    }
+
+    .page-link-card span:last-child {
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .block-ref-card footer {
+      margin-top: 6px;
+      padding-top: 0;
+      border-top: 0;
+      font-size: 12px;
+    }
+
     footer {
       margin-top: 40px;
       padding-top: 18px;
@@ -568,6 +658,11 @@ export function buildHtmlExport(note: NoteRecord) {
       footer {
         margin-top: 14mm;
         padding-top: 5mm;
+      }
+
+      .page-break {
+        margin: 0;
+        border-top: 0;
       }
     }
 

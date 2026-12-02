@@ -138,3 +138,19 @@ export type BackupEntry = {
   createdAt: string;
   size: number;
 };
+
+export type StorageStats = {
+  noteCount: number;
+  trashedCount: number;
+  attachmentCount: number;
+  attachmentBytes: number;
+  orphanAttachmentCount: number;
+  orphanAttachmentBytes: number;
+  backupCount: number;
+  backupBytes: number;
+};
+
+export type CleanupAssetsResult = {
+  deletedCount: number;
+  freedBytes: number;
+};

@@ -148,3 +148,49 @@ describe("Markdown 表格导入结构", () => {
     expect(rows[1]?.content?.[1]).toMatchObject({ type: "tableCell", content: [{ type: "paragraph" }] });
   });
 });
+
+describe("Markdown 扩展块与行内标记往返", () => {
+  it("支持 highlight、underline、callout 与 pageBreak 往返转换", () => {
+    const original = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "普通 " },
+            { type: "text", text: "高亮", marks: [{ type: "highlight" }] },
+            { type: "text", text: " 与 " },
+            { type: "text", text: "下划线", marks: [{ type: "underline" }] }
+          ]
+        },
+        {
+          type: "callout",
+          attrs: { calloutType: "tip" },
+          content: [{ type: "paragraph", content: [{ type: "text", text: "提示正文" }] }]
+        },
+        { type: "pageBreak" }
+      ]
+    };
+
+    const md = toMarkdown(original);
+    expect(md).toContain("==高亮==");
+    expect(md).toContain("<u>下划线</u>");
+    expect(md).toContain("> [!TIP]");
+    expect(md).toContain("<!-- pagebreak -->");
+
+    const parsed = markdownToDoc(md);
+    expect(parsed.content?.[0]).toMatchObject({
+      type: "paragraph",
+      content: expect.arrayContaining([
+        expect.objectContaining({ text: "高亮", marks: [{ type: "highlight" }] }),
+        expect.objectContaining({ text: "下划线", marks: [{ type: "underline" }] })
+      ])
+    });
+    expect(parsed.content?.[1]).toMatchObject({
+      type: "callout",
+      attrs: { calloutType: "tip" },
+      content: [{ type: "paragraph", content: [{ type: "text", text: "提示正文" }] }]
+    });
+    expect(parsed.content?.[2]).toEqual({ type: "pageBreak" });
+  });
+});

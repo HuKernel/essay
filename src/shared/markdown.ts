@@ -33,6 +33,8 @@ function applyMarks(text: string, marks: JSONContent["marks"]) {
     if (mark.type === "bold") return `**${current}**`;
     if (mark.type === "italic") return `*${current}*`;
     if (mark.type === "strike") return `~~${current}~~`;
+    if (mark.type === "underline") return `<u>${current}</u>`;
+    if (mark.type === "highlight") return `==${current}==`;
     if (mark.type === "code") return `\`${text.replace(/`/g, "\\`")}\``;
     if (mark.type === "link") return `[${current}](${String(mark.attrs?.href ?? "")})`;
     return current;
@@ -166,13 +168,26 @@ function renderBlock(node: JSONContent, depth = 0): string {
     case "table":
       return renderTable(node);
     case "blockquote":
-    case "callout":
       return children
         .map((child) => renderBlock(child, depth))
         .join("\n")
         .split("\n")
         .map((line) => `> ${line}`)
         .join("\n");
+    case "callout": {
+      const rawType = String(node.attrs?.calloutType ?? "info").toUpperCase();
+      const marker = ["INFO", "TIP", "WARNING", "DANGER"].includes(rawType) ? rawType : "INFO";
+      const bodyLines = children
+        .map((child) => renderBlock(child, depth))
+        .filter(Boolean)
+        .join("\n\n")
+        .split("\n")
+        .filter((line, idx, arr) => !(arr.length === 1 && line === ""))
+        .map((line) => (line ? `> ${line}` : ">"));
+      return [`> [!${marker}]`, ...bodyLines].join("\n");
+    }
+    case "pageBreak":
+      return "<!-- pagebreak -->";
     case "collapsibleBlock":
       return renderCollapsibleBlock(node, depth);
     case "mathBlock":

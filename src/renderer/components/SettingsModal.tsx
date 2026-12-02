@@ -1,5 +1,11 @@
-import { Download, Folder, FolderOpen, Lock, Upload } from "lucide-react";
-import type { AppSettings } from "../../shared/types";
+import { Download, Folder, FolderOpen, Lock, Trash2, Upload } from "lucide-react";
+import type { AppSettings, StorageStats } from "../../shared/types";
+
+export function formatStorageBytes(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
 
 type SettingsModalProps = {
   settings: AppSettings | null;
@@ -16,6 +22,8 @@ type SettingsModalProps = {
   clearPrivacyPin: boolean;
   onClearPrivacyPinChange: (checked: boolean) => void;
   dataActionStatus: string;
+  storageStats?: StorageStats | null;
+  onCleanupOrphanAssets?: () => void;
   onBackupAll: () => void;
   onEncryptedBackup: () => void;
   onRestoreBackup: () => void;
@@ -43,6 +51,8 @@ export function SettingsModal(props: SettingsModalProps) {
     clearPrivacyPin,
     onClearPrivacyPinChange,
     dataActionStatus,
+    storageStats,
+    onCleanupOrphanAssets,
     onBackupAll,
     onEncryptedBackup,
     onRestoreBackup,
@@ -407,7 +417,25 @@ export function SettingsModal(props: SettingsModalProps) {
                     <Folder size={16} />
                     修改目录
                   </button>
+                  {onCleanupOrphanAssets ? (
+                    <button
+                      type="button"
+                      onClick={onCleanupOrphanAssets}
+                      disabled={Boolean(storageStats && storageStats.orphanAttachmentCount === 0)}
+                    >
+                      <Trash2 size={16} />
+                      清理孤立附件{storageStats ? `（${storageStats.orphanAttachmentCount}）` : ""}
+                    </button>
+                  ) : null}
                 </div>
+                {storageStats ? (
+                  <p className="settings-status-text">
+                    共 {storageStats.noteCount} 条记录（回收站 {storageStats.trashedCount}） · 附件{" "}
+                    {storageStats.attachmentCount} 个（{formatStorageBytes(storageStats.attachmentBytes)}，可清理{" "}
+                    {storageStats.orphanAttachmentCount} 个 / {formatStorageBytes(storageStats.orphanAttachmentBytes)}） ·
+                    历史备份 {storageStats.backupCount} 份（{formatStorageBytes(storageStats.backupBytes)}）
+                  </p>
+                ) : null}
                 {dataActionStatus && !settingsSaving ? (
                   <p className="settings-status-text">{dataActionStatus}</p>
                 ) : null}

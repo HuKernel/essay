@@ -26,7 +26,7 @@ import { findMatchesInDoc } from "./utils/find";
 import { MathExtensions } from "./math-extension";
 import { removeNoteMetadata, type NoteMetadataKind } from "../shared/note-metadata";
 import { hasMarkdownFence, looksLikeMarkdown, markdownToDoc } from "../shared/markdown-doc";
-import type { AppSettings, BackupEntry, BatchExportFormat, NoteRecord, NoteSummary } from "../shared/types";
+import type { AppSettings, BackupEntry, BatchExportFormat, NoteRecord, NoteSummary, StorageStats } from "../shared/types";
 import {
   DEFAULT_APP_SETTINGS,
   FONT_PRESETS,
@@ -82,7 +82,7 @@ import { TopBar } from "./components/TopBar";
 import { FindPanel } from "./components/FindPanel";
 import { FormatPanel } from "./components/FormatPanel";
 import { EditorArea } from "./components/EditorArea";
-import { SettingsModal } from "./components/SettingsModal";
+import { formatStorageBytes, SettingsModal } from "./components/SettingsModal";
 import { CommandPalette, type CommandPaletteItem } from "./components/CommandPalette";
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { TabBar } from "./components/TabBar";
@@ -175,6 +175,7 @@ export default function App() {
   const [ftsMatchedIds, setFtsMatchedIds] = useState<string[] | null>(null);
   const [searchSnippets, setSearchSnippets] = useState<Record<string, string>>({});
   const [dataActionStatus, setDataActionStatus] = useState("");
+  const [storageStats, setStorageStats] = useState<StorageStats | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyEntries, setHistoryEntries] = useState<BackupEntry[]>([]);
   const [historyStatus, setHistoryStatus] = useState("");
@@ -1873,6 +1874,23 @@ export default function App() {
     });
   }
 
+  function handleEmptyTrash() {
+    const trashedCount = notesRef.current.filter((note) => Boolean(note.trashedAt)).length;
+    if (!trashedCount) return;
+    setConfirmDialog({
+      title: "清空回收站",
+      description: `确认永久删除回收站中的全部 ${trashedCount} 条记录？此操作无法撤销。`,
+      confirmLabel: "清空回收站",
+      tone: "danger",
+      icon: "trash",
+      onConfirm: async () => {
+        const removed = await window.suiji.emptyTrash();
+        await reloadNotes("trash");
+        showToast(`已清空回收站（共删除 ${removed} 篇）`);
+      }
+    });
+  }
+
   function handleRemoveMetadata(kind: NoteMetadataKind, value: string) {
     const affectedCount = notes.filter((note) =>
       kind === "tag" ? note.tags.includes(value) : note.folder === value
@@ -2134,6 +2152,7 @@ export default function App() {
     if (settingsSnapshotRef.current) return;
     settingsSnapshotRef.current = settingsRef.current;
     setSettingsOpen(true);
+    void refreshStorageStats();
   }
 
   function closeSettings() {
@@ -2280,6 +2299,31 @@ export default function App() {
       );
     } catch (error) {
       setDataActionStatus(error instanceof Error ? error.message : "导入加密导出失败");
+    }
+  }
+
+  async function refreshStorageStats() {
+    if (typeof window.suiji.getStorageStats !== "function") return;
+    try {
+      const stats = await window.suiji.getStorageStats();
+      setStorageStats(stats);
+    } catch (error) {
+      console.error("[storage] getStorageStats failed:", error);
+    }
+  }
+
+  async function handleCleanupOrphanAssets() {
+    if (typeof window.suiji.cleanupOrphanAssets !== "function") return;
+    try {
+      const result = await window.suiji.cleanupOrphanAssets();
+      setDataActionStatus(
+        result.deletedCount > 0
+          ? `已清理 ${result.deletedCount} 个孤立附件，释放 ${formatStorageBytes(result.freedBytes)}`
+          : "没有可清理的孤立附件"
+      );
+      await refreshStorageStats();
+    } catch (error) {
+      setDataActionStatus(error instanceof Error ? error.message : "清理孤立附件失败");
     }
   }
 
@@ -2831,6 +2875,7 @@ export default function App() {
                 onDeleteNote={(id) => void handleDeleteNote(id)}
                 onRestoreNote={(id) => void handleRestoreNote(id)}
                 onPurgeNote={(id) => void handlePurgeNote(id)}
+                onEmptyTrash={handleEmptyTrash}
                 onBatchDelete={(ids) => void handleBatchDelete(ids)}
                 batchBusy={batchBusy}
               />
@@ -3061,6 +3106,8 @@ export default function App() {
             if (checked) setPrivacyPinDraft("");
           }}
           dataActionStatus={dataActionStatus}
+          storageStats={storageStats}
+          onCleanupOrphanAssets={() => void handleCleanupOrphanAssets()}
           onBackupAll={() => void handleBackupAllNotes()}
           onEncryptedBackup={() => void handleEncryptedBackupAllNotes()}
           onRestoreBackup={() => void handleRestoreNotesBackup()}

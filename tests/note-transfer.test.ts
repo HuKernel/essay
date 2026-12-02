@@ -1,3 +1,6 @@
+import fsPromises from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   backupFilesToDelete,
@@ -7,7 +10,7 @@ import {
   parseBackupNotes,
   safeExportName
 } from "../src/main/note-transfer";
-import { buildHtmlExport } from "../src/main/html-export";
+import { buildHtmlExport, inlineAssetImages } from "../src/main/html-export";
 import { markdownToDoc } from "../src/shared/markdown-doc";
 import { isStandaloneLatex } from "../src/shared/math-patterns";
 
@@ -181,6 +184,52 @@ describe("export title and page background", () => {
 
     const dots = buildHtmlExport(note(paragraph, "pattern:dots"));
     expect(dots).toContain("radial-gradient(circle at 1px 1px");
+  });
+
+  it("HTML export renders pageBreak, textAlign, callout classes, blockGroup, pageLink and blockRef", () => {
+    const exported = buildHtmlExport({
+      ...base,
+      content: {
+        type: "doc",
+        content: [
+          { type: "paragraph", attrs: { textAlign: "center" }, content: [{ type: "text", text: "居中文本" }] },
+          { type: "callout", attrs: { calloutType: "warning" }, content: [paragraph] },
+          { type: "blockGroup", content: [paragraph] },
+          { type: "pageLink", attrs: { noteId: "n1", title: "关联笔记" } },
+          { type: "blockRef", attrs: { refNoteId: "n1", refTitle: "源笔记", text: "引用摘要" } },
+          { type: "pageBreak" }
+        ]
+      }
+    });
+
+    expect(exported).toContain('style="text-align: center"');
+    expect(exported).toContain('class="callout callout-warning"');
+    expect(exported).toContain(".callout-warning");
+    expect(exported).toContain('class="block-group"');
+    expect(exported).toContain('class="page-link-card"');
+    expect(exported).toContain("关联笔记");
+    expect(exported).toContain('class="block-ref-card"');
+    expect(exported).toContain("源笔记");
+    expect(exported).toContain("引用摘要");
+    expect(exported).toContain('<div data-type="page-break" class="page-break"></div>');
+  });
+
+  it("inlineAssetImages reads svg attachments asynchronously with image/svg+xml MIME", async () => {
+    const tmpDir = await fsPromises.mkdtemp(path.join(os.tmpdir(), "suiji-svg-asset-"));
+    try {
+      await fsPromises.writeFile(path.join(tmpDir, "diagram.svg"), "<svg></svg>", "utf8");
+      const inlined = await inlineAssetImages(
+        {
+          type: "doc",
+          content: [{ type: "image", attrs: { src: "suiji-asset://diagram.svg" } }]
+        },
+        tmpDir
+      );
+      const img = inlined.content?.[0] as { attrs?: { src?: string } } | undefined;
+      expect(img?.attrs?.src).toMatch(/^data:image\/svg\+xml;base64,/);
+    } finally {
+      await fsPromises.rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });
 
