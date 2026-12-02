@@ -1,3 +1,8 @@
+## 0.9.124 - 2026-12-02
+
+- **Unified Tab Workflow & Context Menu**: Unified「新记录」/ `Ctrl+N` with「新建标签页」/ `Ctrl+T` so creating a record always opens in a new tab preserving the active document; added a right-click tab context menu（关闭标签页、关闭其他标签页、关闭左侧所有标签页、关闭右侧所有标签页、新建标签页）and middle-click close.
+- **Isolated Tab Closing & Deduplication**: Added `computeRemainingTabs` / `dedupeTabs` so closing any tab (including middle-click or bulk left/right/other close) cleanly preserves all surviving tabs and active editor state without duplicate tabs or accidental blank-note purging on active-tab edits.
+
 ## 0.9.123 - 2026-12-02
 
 - **Tab Bar Placement & Sync**: Moved `TabBar` out of the root `.app-shell` grid (where missing grid coordinates pushed it to row 3 col 1 at the bottom-left below the Sidebar) into `.workspace` right under the breadcrumb `TopBar`; kept open blank multi-tabs in `notes` / "全部记录" until closed, cleared stale folder/tag filters when switching to "全部记录", returned to reader view when selecting a tab, inherited active folder / `active` view on `openNewTab`, and pruned deleted/purged notes from open tabs.

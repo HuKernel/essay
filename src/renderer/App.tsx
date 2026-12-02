@@ -23,6 +23,7 @@ import { BlockRefBlock, PageLinkBlock, requestOpenNote } from "./editor/craft-bl
 import { SafeAutolink } from "./safe-link";
 import { getBatchTrashTargets } from "./utils/note-selection";
 import { findMatchesInDoc } from "./utils/find";
+import { computeRemainingTabs, dedupeTabs, type TabCloseScope } from "./utils/tabs";
 import { MathExtensions } from "./math-extension";
 import { removeNoteMetadata, type NoteMetadataKind } from "../shared/note-metadata";
 import { hasMarkdownFence, looksLikeMarkdown, markdownToDoc } from "../shared/markdown-doc";
@@ -212,19 +213,27 @@ export default function App() {
   const [tabs, setTabs] = useState<string[]>([]);
   const tabsRef = useRef<string[]>([]);
   const [activeTabIndex, setActiveTabIndex] = useState(0);
+  const activeTabIndexRef = useRef(0);
   const [editorReloadNonce, setEditorReloadNonce] = useState(0);
 
   useEffect(() => {
     tabsRef.current = tabs;
   }, [tabs]);
 
+  useEffect(() => {
+    activeTabIndexRef.current = activeTabIndex;
+  }, [activeTabIndex]);
+
   function pruneTabsByIds(removedIds: Iterable<string>) {
     const removed = new Set(removedIds);
     if (removed.size === 0) return;
     const next = tabsRef.current.filter((id) => !removed.has(id));
     if (next.length === tabsRef.current.length) return;
+    const nextIdx = Math.max(0, Math.min(activeTabIndexRef.current, Math.max(next.length - 1, 0)));
+    tabsRef.current = next;
+    activeTabIndexRef.current = nextIdx;
     setTabs(next);
-    setActiveTabIndex((idx) => Math.max(0, Math.min(idx, Math.max(next.length - 1, 0))));
+    setActiveTabIndex(nextIdx);
   }
 
   // 笔记加载后恢复上次会话的标签（无效 id 过滤）
@@ -240,19 +249,26 @@ export default function App() {
     }
     const valid = saved.filter((id) => notes.some((note) => note.id === id));
     const base = valid.length > 0 ? valid : current ? [current] : [];
-    const finalTabs = current && !base.includes(current) ? [...base, current] : base;
+    const finalTabs = dedupeTabs(current && !base.includes(current) ? [...base, current] : base);
     if (finalTabs.length > 0) {
+      const nextIdx = Math.max(0, finalTabs.indexOf(current ?? finalTabs[0]));
+      tabsRef.current = finalTabs;
+      activeTabIndexRef.current = nextIdx;
       setTabs(finalTabs);
-      setActiveTabIndex(Math.max(0, finalTabs.indexOf(current ?? finalTabs[0])));
+      setActiveTabIndex(nextIdx);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [notes.length]);
 
-  // 当前标签跟随 activeId（任何跳转都更新当前标签内容）
+  // 当前标签跟随 activeId：若已存在于其他标签直接切过去，否则更新当前标签槽位，绝不产生重复标签
   useEffect(() => {
     if (!activeId || tabs.length === 0) return;
-    if (tabs[activeTabIndex] === activeId) return;
-    setTabs((current) => current.map((id, index) => (index === activeTabIndex ? activeId : id)));
+    const existingIndex = tabs.indexOf(activeId);
+    if (existingIndex >= 0) {
+      if (activeTabIndex !== existingIndex) setActiveTabIndex(existingIndex);
+      return;
+    }
+    setTabs((current) => dedupeTabs(current.map((id, index) => (index === activeTabIndex ? activeId : id))));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeId]);
 
@@ -261,41 +277,86 @@ export default function App() {
   }, [tabs]);
 
   function selectTab(index: number) {
-    const noteId = tabs[index];
+    const noteId = tabsRef.current[index];
     if (!noteId) return;
+    activeTabIndexRef.current = index;
     setActiveTabIndex(index);
     setCenterView("reader");
     void handleSelectNote(noteId);
   }
 
-  function openInNewTab(noteId: string) {
-    const existing = tabs.indexOf(noteId);
+  function openInNewTab(noteId: string, options?: { skipSave?: boolean }) {
+    const currentTabs = tabsRef.current;
+    const existing = currentTabs.indexOf(noteId);
     if (existing >= 0) {
       selectTab(existing);
       return;
     }
-    const next = [...tabs];
-    next.splice(activeTabIndex + 1, 0, noteId);
-    setTabs(next);
-    setActiveTabIndex(activeTabIndex + 1);
-    void handleSelectNote(noteId);
+    const base =
+      currentTabs.length === 0 && activeIdRef.current && activeIdRef.current !== noteId
+        ? [activeIdRef.current]
+        : [...currentTabs];
+    const insertAt = currentTabs.length === 0 ? base.length : Math.min(activeTabIndexRef.current + 1, base.length);
+    base.splice(insertAt, 0, noteId);
+    const nextTabs = dedupeTabs(base);
+    const nextIndex = Math.max(0, nextTabs.indexOf(noteId));
+    tabsRef.current = nextTabs;
+    activeTabIndexRef.current = nextIndex;
+    setTabs(nextTabs);
+    setActiveTabIndex(nextIndex);
     setCenterView("reader");
+    if (options?.skipSave) {
+      setActiveId(noteId);
+      if (isCompactViewport) setSidebarCollapsed(true);
+      focusEditorSoon();
+    } else {
+      void handleSelectNote(noteId);
+    }
   }
 
-  async function closeTab(index: number) {
-    if (tabs.length <= 1) return;
-    if (index === activeTabIndex && (await saveActive({ skipClean: true })) === null) return;
-    const closing = notes.find((note) => note.id === tabs[index]);
-    if (closing) discardBlankNote(closing);
-    const next = tabs.filter((_, i) => i !== index);
-    setTabs(next);
-    if (index === activeTabIndex) {
-      const fallbackIndex = Math.min(index, next.length - 1);
-      setActiveTabIndex(fallbackIndex);
-      const fallback = next[fallbackIndex];
-      if (fallback) void handleSelectNote(fallback);
-    } else if (index < activeTabIndex) {
-      setActiveTabIndex((current) => current - 1);
+  async function closeTabsWithScope(targetIndex: number, scope: TabCloseScope) {
+    const initialPlan = computeRemainingTabs(tabsRef.current, activeTabIndexRef.current, targetIndex, scope);
+    if (initialPlan.closedIds.length === 0) return;
+
+    let savedActive: NoteRecord | null | undefined;
+    if (initialPlan.activeTabClosed) {
+      savedActive = await saveActive({ skipClean: true });
+      if (savedActive === null) return;
+    }
+
+    const latestTabs = tabsRef.current;
+    const safeTarget = Math.max(0, Math.min(targetIndex, Math.max(latestTabs.length - 1, 0)));
+    const plan = computeRemainingTabs(latestTabs, activeTabIndexRef.current, safeTarget, scope);
+    if (plan.closedIds.length === 0) return;
+
+    const closedSet = new Set(plan.closedIds);
+    const blankIdsToDiscard = plan.closedIds.filter((id) => {
+      if (savedActive && savedActive.id === id) return isBlankNote(savedActive);
+      const found = notesRef.current.find((note) => note.id === id);
+      return found ? isBlankNote(found) : false;
+    });
+
+    tabsRef.current = plan.nextTabs;
+    activeTabIndexRef.current = plan.nextActiveIndex;
+    setTabs(plan.nextTabs);
+    setActiveTabIndex(plan.nextActiveIndex);
+
+    if (blankIdsToDiscard.length > 0) {
+      const discardSet = new Set(blankIdsToDiscard);
+      notesRef.current = notesRef.current.filter((note) => !discardSet.has(note.id));
+      setNotes((current) => current.filter((note) => !discardSet.has(note.id)));
+      for (const blankId of blankIdsToDiscard) {
+        void window.suiji.purgeNote(blankId);
+      }
+    }
+
+    if (plan.activeTabClosed || (activeIdRef.current && closedSet.has(activeIdRef.current))) {
+      const fallbackId = plan.nextTabs[plan.nextActiveIndex];
+      if (fallbackId) {
+        setActiveId(fallbackId);
+        setCenterView("reader");
+        focusEditorSoon();
+      }
     }
   }
 
@@ -303,11 +364,11 @@ export default function App() {
     if ((await saveActive({ skipClean: true })) === null) return;
     const created = await window.suiji.createNote();
     const note = selectedFolder ? await window.suiji.saveNote({ ...created, folder: selectedFolder }) : created;
-    setNotes((current) => sortNotes([note, ...current]));
+    notesRef.current = sortNotes([note, ...notesRef.current]);
+    setNotes(notesRef.current);
     setLoadedNoteIds((current) => new Set(current).add(note.id));
     setViewMode("active");
-    openInNewTab(note.id);
-    focusEditorSoon();
+    openInNewTab(note.id, { skipSave: true });
   }
 
   const tabItems = tabs.map((noteId) => {
@@ -422,14 +483,6 @@ export default function App() {
 
   const activeNote = useMemo(() => notes.find((note) => note.id === activeId) ?? null, [activeId, notes]);
   const activeContentLoaded = Boolean(activeNote && loadedNoteIds.has(activeNote.id));
-
-  // 空占位记录（新建未输入，或正文被删光）：离开后直接物理清除，
-  // 不进回收站、不留在列表。当前编辑中的不动，避免打字中途记录消失
-  const discardBlankNote = useCallback((note: NoteRecord) => {
-    if (!isBlankNote(note)) return;
-    setNotes((current) => current.filter((item) => item.id !== note.id));
-    void window.suiji.purgeNote(note.id);
-  }, []);
 
   const markDirty = useCallback(() => {
     revisionRef.current += 1;
@@ -1081,7 +1134,7 @@ export default function App() {
     tabsCount: tabs.length,
     toggleFocusMode,
     openNewTab: () => void openNewTab(),
-    closeTab: (index) => void closeTab(index),
+    closeTab: (index) => void closeTabsWithScope(index, "one"),
     selectTab,
     openFindPanel,
     insertMathBlock,
@@ -1588,14 +1641,7 @@ export default function App() {
   }
 
   async function handleCreate() {
-    if ((await saveActive({ skipClean: true })) === null) return;
-    const created = await window.suiji.createNote();
-    const note = selectedFolder ? await window.suiji.saveNote({ ...created, folder: selectedFolder }) : created;
-    setNotes((current) => sortNotes([note, ...current]));
-    setLoadedNoteIds((current) => new Set(current).add(note.id));
-    setActiveId(note.id);
-    setViewMode("active");
-    focusEditorSoon();
+    await openNewTab();
   }
 
   async function handleSelectNote(id: string): Promise<boolean> {
@@ -2603,7 +2649,10 @@ export default function App() {
             tabs={tabItems}
             activeIndex={activeTabIndex}
             onSelect={selectTab}
-            onClose={closeTab}
+            onClose={(index) => void closeTabsWithScope(index, "one")}
+            onCloseOthers={(index) => void closeTabsWithScope(index, "others")}
+            onCloseLeft={(index) => void closeTabsWithScope(index, "left")}
+            onCloseRight={(index) => void closeTabsWithScope(index, "right")}
             onNew={() => void openNewTab()}
           />
           <div className="workspace-main">
