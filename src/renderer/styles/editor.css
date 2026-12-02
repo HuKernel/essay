@@ -628,14 +628,22 @@
 }
 
 .editor-surface th > *,
-.editor-surface td > * {
+.editor-surface td > *,
+.editor-surface .table-cell-scroll > * {
   margin-top: 0;
   margin-bottom: 0;
 }
 
 .editor-surface th > * + *,
-.editor-surface td > * + * {
+.editor-surface td > * + *,
+.editor-surface .table-cell-scroll > * + * {
   margin-top: 6px;
+}
+
+.editor-surface tr[style*="--row-height"] .table-cell-scroll {
+  max-height: calc(var(--row-height) - 18px);
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 
 /* 自定义单元格底色：浅色主题直接用色值；深色主题按透明度混合，避免浅底配浅字看不清 */
@@ -846,7 +854,7 @@
   padding: 6px 10px 6px 14px;
 }
 
-.editor-surface .code-block-header + pre {
+.editor-surface .code-block > pre {
   margin-top: 0;
   border-radius: 0 0 18px 18px;
 }

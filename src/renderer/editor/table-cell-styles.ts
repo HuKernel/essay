@@ -29,6 +29,10 @@ export const StyledTableCell = TableCell.extend({
       ...this.parent?.(),
       ...cellBackgroundColorAttributes()
     };
+  },
+  renderHTML({ HTMLAttributes }) {
+    // 外层保留 <td>，内部包一层滚动容器以支持行高缩到小于文本高度时在格内滚动
+    return ["td", HTMLAttributes, ["div", { class: "table-cell-scroll" }, 0]];
   }
 });
 
@@ -39,5 +43,8 @@ export const StyledTableHeader = TableHeader.extend({
       ...this.parent?.(),
       ...cellBackgroundColorAttributes()
     };
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ["th", HTMLAttributes, ["div", { class: "table-cell-scroll" }, 0]];
   }
 });

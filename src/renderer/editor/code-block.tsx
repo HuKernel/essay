@@ -164,7 +164,7 @@ function CodeBlockView({ node, updateAttributes }: NodeViewProps) {
         </button>
       </div>
       {language === "mermaid" ? <MermaidPreview source={node.textContent} /> : null}
-      <PreViewContent />
+      <PreViewContent as="pre" />
     </NodeViewWrapper>
   );
 }

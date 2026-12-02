@@ -58,7 +58,10 @@ export const ResizableTableRow = TableRow.extend({
           const value = Number.parseInt(raw, 10);
           return Number.isFinite(value) ? Math.max(MIN_ROW_HEIGHT, value) : null;
         },
-        renderHTML: (attributes) => (attributes.rowHeight ? { style: `height: ${attributes.rowHeight}px` } : {})
+        renderHTML: (attributes) =>
+          attributes.rowHeight
+            ? { style: `height: ${attributes.rowHeight}px; --row-height: ${attributes.rowHeight}px` }
+            : {}
       }
     };
   },
@@ -66,7 +69,7 @@ export const ResizableTableRow = TableRow.extend({
   addProseMirrorPlugins() {
     let dragging: DragState | null = null;
     let moveHandler: ((event: MouseEvent) => void) | null = null;
-    let upHandler: ((event: MouseEvent) => void) | null = null;
+    let upHandler: (() => void) | null = null;
 
     const stopDragging = (view: EditorView) => {
       dragging = null;
@@ -112,22 +115,9 @@ export const ResizableTableRow = TableRow.extend({
                   MIN_ROW_HEIGHT,
                   Math.round(dragging.startHeight + moveEvent.clientY - dragging.startY)
                 );
-                // 拖拽过程先预览 DOM 高度，松手再写入文档，避免产生大量撤销步骤和重排卡顿
-                dragging.rowElement.style.height = `${nextHeight}px`;
+                view.dispatch(view.state.tr.setNodeAttribute(dragging.rowPos, "rowHeight", nextHeight));
               };
-              upHandler = (upEvent: MouseEvent) => {
-                if (!view.isDestroyed && dragging) {
-                  const nextHeight = Math.max(
-                    MIN_ROW_HEIGHT,
-                    Math.round(dragging.startHeight + upEvent.clientY - dragging.startY)
-                  );
-                  if (nextHeight !== dragging.startHeight) {
-                    view.dispatch(view.state.tr.setNodeAttribute(dragging.rowPos, "rowHeight", nextHeight));
-                  } else {
-                    const saved = view.state.doc.nodeAt(dragging.rowPos)?.attrs.rowHeight;
-                    dragging.rowElement.style.height = saved ? `${saved}px` : "";
-                  }
-                }
+              upHandler = () => {
                 if (!view.isDestroyed) stopDragging(view);
               };
 

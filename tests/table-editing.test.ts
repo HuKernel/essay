@@ -404,6 +404,8 @@ describe("table editing", () => {
     const row = editor.getJSON().content?.[1]?.content?.[0];
     expect(row?.attrs?.rowHeight).toBe(72);
     expect(editor.getHTML()).toContain("height: 72px");
+    expect(editor.getHTML()).toContain("--row-height: 72px");
+    expect(editor.getHTML()).toContain('class="table-cell-scroll"');
     expect(
       buildHtmlExport({
         id: "00000000-0000-0000-0000-000000000001",
