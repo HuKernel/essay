@@ -1,7 +1,7 @@
 ## 0.9.119 - 2026-12-02
 
 - Restored live table row-height dragging during mousemove and added a `.table-cell-scroll` container inside table cells so rows can shrink below tall cell text with clean per-cell vertical scrolling.
-- Fixed code block body rendering as `<div>` instead of `<pre>` (missing `as="pre"` on `NodeViewContent`), restoring the dark code block background below the header bar.
+- Fixed code block body rendering as `<div>` instead of `<pre>` (missing `as="pre"` on `NodeViewContent`), restoring the dark code block background below the header bar, and added a collapse/expand toggle that auto-collapses code blocks over 20 lines on load.
 
 ## 0.9.118 - 2026-12-02
 

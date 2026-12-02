@@ -4,7 +4,9 @@ import { NodeViewContent, NodeViewWrapper, ReactNodeViewRenderer } from "@tiptap
 
 const PreViewContent = NodeViewContent<"pre">;
 import type { NodeViewProps } from "@tiptap/react";
-import { Check, ChevronDown, Copy } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Copy } from "lucide-react";
+
+export const CODE_COLLAPSE_LINE_LIMIT = 20;
 
 // lowlight common 里使用频率最高的语言；空值表示自动检测
 const CODE_LANGUAGES: Array<[string, string]> = [
@@ -100,6 +102,9 @@ function MermaidPreview({ source }: { source: string }) {
 function CodeBlockView({ node, updateAttributes }: NodeViewProps) {
   const [copied, setCopied] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const lineCount = node.textContent ? node.textContent.split("\n").length : 1;
+  // 超过阈值时默认折叠（仅在初次挂载时判定，避免正在输入新行时突然收起）
+  const [collapsed, setCollapsed] = useState(() => lineCount > CODE_COLLAPSE_LINE_LIMIT);
   const language = typeof node.attrs.language === "string" ? node.attrs.language : "";
   const currentLabel = CODE_LANGUAGES.find(([value]) => value === language)?.[1] ?? "自动";
 
@@ -119,7 +124,7 @@ function CodeBlockView({ node, updateAttributes }: NodeViewProps) {
   }
 
   return (
-    <NodeViewWrapper className="code-block">
+    <NodeViewWrapper className={collapsed ? "code-block is-collapsed" : "code-block"}>
       <div className="code-block-header" contentEditable={false}>
         <div className="code-block-language-wrap">
           <button
@@ -158,12 +163,34 @@ function CodeBlockView({ node, updateAttributes }: NodeViewProps) {
             </>
           ) : null}
         </div>
-        <button type="button" className="code-block-copy" aria-label="复制代码" onClick={copyCode}>
-          {copied ? <Check size={13} /> : <Copy size={13} />}
-          {copied ? "已复制" : "复制"}
-        </button>
+        <div className="code-block-actions">
+          <button
+            type="button"
+            className="code-block-toggle"
+            aria-label={collapsed ? "展开代码" : "折叠代码"}
+            aria-expanded={!collapsed}
+            onClick={() => setCollapsed((current) => !current)}
+          >
+            {collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+            {collapsed ? `展开 (${lineCount} 行)` : "折叠"}
+          </button>
+          <button type="button" className="code-block-copy" aria-label="复制代码" onClick={copyCode}>
+            {copied ? <Check size={13} /> : <Copy size={13} />}
+            {copied ? "已复制" : "复制"}
+          </button>
+        </div>
       </div>
-      {language === "mermaid" ? <MermaidPreview source={node.textContent} /> : null}
+      {language === "mermaid" && !collapsed ? <MermaidPreview source={node.textContent} /> : null}
+      {collapsed ? (
+        <button
+          type="button"
+          className="code-block-collapsed-hint"
+          contentEditable={false}
+          onClick={() => setCollapsed(false)}
+        >
+          代码已折叠 · 共 {lineCount} 行 · 点击展开
+        </button>
+      ) : null}
       <PreViewContent as="pre" />
     </NodeViewWrapper>
   );
@@ -174,7 +201,8 @@ export const CodeBlockExtension = CodeBlockLowlight.extend({
     return ReactNodeViewRenderer(CodeBlockView, {
       // 工具头里的事件必须拦下，否则 ProseMirror 抢焦点，菜单一打开就被关掉
       stopEvent: ({ event }) =>
-        event.target instanceof Element && Boolean(event.target.closest(".code-block-header"))
+        event.target instanceof Element &&
+        Boolean(event.target.closest(".code-block-header, .code-block-collapsed-hint"))
     });
   }
 });
