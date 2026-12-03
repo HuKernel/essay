@@ -46,9 +46,13 @@ jobs:
             exit 1
           }
 
+      - name: Extract Chinese release notes
+        run: node tools/extract-release-notes.cjs "${{ github.ref_name }}" release-notes.md
+
       - name: Upload release assets
         uses: softprops/action-gh-release@v2
         with:
+          body_path: release-notes.md
           files: |
             release/*.exe
             release/*.blockmap

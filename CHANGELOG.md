@@ -1,42 +1,48 @@
 ## 0.9.130 - 2026-12-03
 
-- **Storage Crypto Key Caching**: Added an LRU-bounded, SHA-256-indexed session key cache (`clearStorageKeyCache` on lock/PIN change/quit) in `src/main/security.ts`, avoiding repeated synchronous `scryptSync(N=2^18)` derivations across reads/writes when storage encryption is enabled.
-- **Cold Start & Persistence Optimization**: Separated fast path setup (`prepareStoragePaths`) so window creation runs in parallel with single-flight SQLite WASM initialization, optimized `syncJsonNotesToDatabase` to inspect only missing or recently modified shadow JSONs (`mtimeMs` vs `suiji.db`), removed unconditional `suiji.db` rewrites on clean startups, switched internal shadow JSONs to compact serialization, and added an in-memory `lastNoteBackupAt` cooldown cache in `backupExistingNoteIfStale`.
-- **Lean Auto-Save Payload**: Eliminated redundant `editor.getHTML()` DOM serialization on every 650ms auto-save in `saveActive` and updated `purgeBlankNotes` to match `"image"` nodes in `content_json`.
-- **Single-Editor Reuse & Hover/Transaction Throttling**: Reused a single Tiptap `Editor` instance across note switches by resetting `EditorState.create` (clearing undo history and plugin state cleanly), coalesced block hover tracking in `EditorArea` with `requestAnimationFrame` + same-target short-circuiting, and skipped 23-check `refreshEditorUi` scans on metadata-only transactions.
-- **On-Demand KaTeX Lazy Loading**: Removed eager `katex` JS and CSS preloads from `main.tsx` / `math-extension.tsx`, dynamically importing `katex` + `katex.min.css` (`~525 kB` JS + styles) only when a document actually renders a math node.
-- **Renderer Memoization & Lookups**: Wrapped `WorkspaceHome`, `DocumentListPage`, `TabBar`, `Sidebar`, `InfoPanel`, and `FormatPanel` in `React.memo`, memoized `WorkspaceHome` metrics, introduced O(1) `notesById` lookup, stabilized `allTags`/`allFolders`/`tabItems` via primitive keys, and pinned IPC listener subscriptions to refs.
+### 性能优化
+- **加密存储读写提速**：在 `src/main/security.ts` 中加入会话期派生密钥缓存（上限 8 条 LRU，锁屏、更换隐私密码、存储重配置及退出时自动以全零擦除清空），避免开启本地加密后每次读取/保存笔记都重复执行高开销的 `scryptSync` 密钥派生，同时防止错误密码探测污染缓存。
+- **冷启动加速与磁盘读写降载**：启动时拆分存储路径准备与 SQLite WASM 初始化流程，窗口创建与首屏界面加载改为与数据库加载并行推进；`syncJsonNotesToDatabase` 先对比轻量的文件修改时间与数据库时间，跳过未变化的影子 JSON 解密和逐条校验，取消每次启动无条件的整库导出重写；内部影子文件改用紧凑 JSON 序列化，并在 `backupExistingNoteIfStale` 增加内存冷却缓存，减少高频保存时的备份目录扫描。
+- **精简自动保存开销**：自动保存链路取消每次 650ms 触发的 `editor.getHTML()` 整篇 DOM 序列化与重复传输（HTML 导出改为直接基于文档 JSON 渲染），同步完善空白笔记清理规则对纯图片文档的识别保护。
+- **复用编辑器实例与交互节流**：切换笔记或重载文档时复用同一个 Tiptap `Editor` 实例，通过重构 `EditorState` 清空旧撤销历史并保持光标与插件状态干净；对编辑器块悬停事件启用 `requestAnimationFrame` 合帧与同目标短路，并在仅更新悬停/高亮等装饰事务时跳过 23 项工具栏格式检测，降低连续打字与划动鼠标时的 CPU 占用。
+- **公式引擎（KaTeX）按需加载**：移除首屏对 `katex` 脚本（约 525 kB）和字体样式表的静态预加载，仅在当前文档真正包含行内或块级数学公式时再异步按需加载。
+- **界面渲染防抖与数据索引优化**：为工作空间主页、文档列表、标签页栏、侧边栏、信息面板与格式面板补齐 `React.memo` 及计算结果缓存，使用按 ID 索引表替代数组线性查找，并稳定标签集合、文件夹集合及外部 IPC 监听句柄引用，消除输入期间整棵界面树无意义的连带重渲染。
 
 ## 0.9.129 - 2026-12-02
 
-- **Collapsible Block Floating Menu Fix**: Portaled `.collapsible-block-menu` to `.app-shell` (`position: fixed; z-index: 260;`) with viewport-aware positioning (`computeCollapsibleMenuPosition`) that flips above the trigger (`data-placement="top"`) near the bottom edge and dismisses on scroll out of view, preventing clipping by outer `.collapsible-block-content` (`overflow: hidden`) and stacking occlusion from nested or sibling collapsible blocks.
+### 问题修复
+- **修复嵌套/底部折叠块三点菜单被遮挡**：将折叠块右上角“…”操作弹窗通过 React Portal 挂载到应用顶层容器 `.app-shell`（使用 `fixed` 定位并提升至独立高层级），彻底避开外层折叠块内容区 `overflow: hidden` 的裁剪以及子级/相邻折叠块、代码块工具头的层级覆盖；当按钮靠近窗口底边时自动向上翻转弹出，列表滚动出可视区时自动收起。
 
 ## 0.9.128 - 2026-12-02
 
-- **Optional Uninstall Cache & Data Cleanup**: Added an interactive NSIS uninstall option page (`assets/installer.nsh`) with an unchecked-by-default checkbox allowing users to explicitly remove local app caches (`AppData`, Chromium caches, `LocalAppData\suiji-updater`), settings, startup registry entries, and note data on manual uninstall (safely skipped during app updates and silent installs; custom `dataRoot` folders only delete Suiji's managed `notes`, `backups`, `attachments`, `suiji.db*`, and `settings.json` without touching external files).
+### 功能优化
+- **卸载支持可选清理缓存与本地数据**：为 Windows 安装包卸载向导新增独立确认页与复选框（默认不勾选），用户手动卸载时可自主决定是否一并清理应用缓存、自动更新残留、自启注册表项及笔记数据（应用内覆盖更新与静默安装均不会触发清理）；若曾设置自定义数据目录，也严格只清理随记托管的 `notes`、`backups`、`attachments`、数据库及配置，绝不误删外部原始文档。
 
 ## 0.9.127 - 2026-12-02
 
-- **Themed About Modal (`AboutModal`)**: Replaced the unstyled native OS `dialog.showMessageBox` in「关于随记」with a themed, glassmorphic React `AboutModal` featuring the Suiji logo SVG, version badge, core privacy/local-first/editor highlights, built-in update check/download/restart controls, quick Shortcuts & GitHub links, Help-menu IPC dispatch (`menu:about`), `Esc` key dismissal, and `app:version` query.
+### 界面美化
+- **全新主题化「关于随记」弹窗**：用随桌面浅色/深色及五套主题配色自动切换的毛玻璃弹窗替代原有的系统原生 `MessageBox`，集中展示品牌图标、当前版本与特性摘要，并集成检查更新、下载进度、一键重启安装及快捷方式/GitHub 链接入口，支持 `Esc` 关闭。
 
 ## 0.9.126 - 2026-12-02
 
-- **GitHub Releases In-App Auto-Update & Notifications**: Integrated `electron-updater` targeting `HuKernel/essay` GitHub Releases (`package.json` `publish` config + repository metadata), adding silent background startup update checks (configurable via Settings「自动检查更新」), Help menu「检查更新...」trigger, tray desktop notifications when hidden, TopBar update status pill, floating `UpdateBanner` with release notes and live download progress, Settings version/update controls, safe dirty-note/DB flush before `quitAndInstall`, and graceful GitHub Release download fallback for Portable / unpackaged environments.
+### 新增功能
+- **接入 GitHub Releases 应用内自动更新**：基于 `electron-updater` 对接 `HuKernel/essay` 仓库正式版发布；启动后按设置静默后台检查新版本（也可通过菜单「帮助 → 检查更新」或设置页手动检查），托盘最小化时发送桌面更新通知，主界面出现更新状态胶囊与新版说明/实时下载进度浮层，并在触发重启升级前先安全落盘未保存编辑与数据库，同时兼容便携版直接跳转下载。
 
 ## 0.9.125 - 2026-12-02
 
-- **Collapsible Block Rebuild (Notion / Feishu Style)**: Redesigned `collapsibleBlock` from the ground up into a standard rich-text toggle container. Pressing `Enter` inside the collapsible body now creates normal paragraphs and continues lists/code blocks instead of forcing nested collapsible blocks, while pressing `Enter` twice on a trailing empty paragraph (or `Ctrl+Enter`) cleanly exits back outside the block.
-- **Improved Toggle Ergonomics & Visuals**: Newly inserted collapsible blocks default to open with an initial editable body paragraph and support `>>> ` + space quick creation, selection-to-title wrapping, `Enter` mid-title split or empty-title unwrap, non-destructive `Backspace` unwrap, `ArrowDown` escape past closed blocks, `Ctrl+Shift+Enter` open/close toggle, `取消折叠` / `展开/收起` menu actions (both block `...` and editor context menu), and a borderless minimal disclosure visual style aligned to the chevron guide line.
+### 功能重做
+- **重构折叠块交互逻辑与样式**：将折叠块重构为类似 Notion / 飞书的轻量切换列表容器；新建时默认展开并预置首段正文（光标落在标题行），支持行首输入 `>>> ` 空格快速创建、选中文本直接转为折叠标题、标题行按 `Enter` 展开进入正文或空标题取消折叠、行首 `Backspace` 无损退回普通段落、`Ctrl+Enter` 跳出块、`Ctrl+Shift+Enter` 切换收起/展开，正文末尾空行连按两次 `Enter` 自动退出折叠块，不再强制套娃嵌套。
 
 ## 0.9.124 - 2026-12-02
 
-- **Unified Tab Workflow & Context Menu**: Unified「新记录」/ `Ctrl+N` with「新建标签页」/ `Ctrl+T` so creating a record always opens in a new tab preserving the active document; added a right-click tab context menu（关闭标签页、关闭其他标签页、关闭左侧所有标签页、关闭右侧所有标签页、新建标签页）and middle-click close.
-- **Isolated Tab Closing & Deduplication**: Added `computeRemainingTabs` / `dedupeTabs` so closing any tab (including middle-click or bulk left/right/other close) cleanly preserves all surviving tabs and active editor state without duplicate tabs or accidental blank-note purging on active-tab edits.
+### 新增功能与修复
+- **统一“新建记录”与“新建标签页”体验**：创建新记录（`Ctrl+N` / `Ctrl+T` / 点击「新记录」）统一直接在标签栏打开新标签页，不影响当前正在阅读或编辑的文档；标签页补全右键菜单（关闭标签页、关闭其他标签页、关闭左侧所有、关闭右侧所有、新建标签页）以及鼠标中键快捷关闭，确保关闭任一标签都不会误删或影响其余标签状态。
 
 ## 0.9.123 - 2026-12-02
 
-- **Tab Bar Placement & Sync**: Moved `TabBar` out of the root `.app-shell` grid (where missing grid coordinates pushed it to row 3 col 1 at the bottom-left below the Sidebar) into `.workspace` right under the breadcrumb `TopBar`; kept open blank multi-tabs in `notes` / "全部记录" until closed, cleared stale folder/tag filters when switching to "全部记录", returned to reader view when selecting a tab, inherited active folder / `active` view on `openNewTab`, and pruned deleted/purged notes from open tabs.
-- **Collapsible Block Visual Polish**: Replaced the curved one-sided `border-left` hook (`border-radius: 18px`) and hover vertical jump (`translateY(-1px)`) on `.collapsible-block` with a cohesive rounded container, hover-reveal drag handle and action trigger, aligned header chevron + title + straight body indentation guide line, and aligned empty-body insert prompt.
+### 问题修复
+- **修复多标签栏位置错位与新建同步问题**：将标签栏从根布局错误网格位置移回工作区顶栏下方，修复标签页显示在左下角的布局错位；保留新标签页内的多条空白草稿切换能力，切换「全部记录」时同步清理残留筛选条件，并统一新建标签默认视图与删除笔记后标签清理行为。
+- **优化折叠块外观**：去掉旧版夸张圆弧边框与悬停上下跳动，改为更轻柔的圆角块卡片与对齐箭头中心的竖向缩进引导线，悬停时再轻柔显示拖拽柄与菜单入口。
 
 ## 0.9.122 - 2026-12-02
 

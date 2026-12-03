@@ -5,6 +5,7 @@
 - 本机 360 终端安全会短暂锁定新写出的 exe，electron-builder 在 rcedit/NSIS 步骤偶发 "Unable to commit changes"/mmap 失败——直接原样重跑一次即可，仍失败就换 `--config.directories.output=release-nextN` 新目录打，产物再归位回 `release/`。
 - 发布走 GitHub Actions（`.github/workflows/release.yml`）：push `v*` 标签自动 lint/test/打包并上传安装包到 Release；**注意 `npm run lint` 必须零 error 才能 CI 通过**，本地提交前先全仓库跑一遍。electron-builder 缓存丢失需联网下载时用镜像：`ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/`。
 - **安装包发布门槛（2026-12-02 用户明确要求）**：日常问题修复与小改动先直接改代码供本地开发/实时运行更新，**不能改一次就打一次安装包发布**；必须累计**至少 4 个问题修复/功能改动**后，才统一递增版本号、补写 `CHANGELOG.md`、打包并 push `v*` 标签触发 GitHub Releases（除非用户明确要求立即单次发版）。
+- **发布说明语言与详细度规范（2026-12-03 用户明确要求）**：后续每次版本发布时，`CHANGELOG.md` 顶部条目以及 GitHub Releases 发布正文（由 `.github/workflows/release.yml` 经 `tools/extract-release-notes.cjs` 自动从 `CHANGELOG.md` 提取并写入 `body_path`）**必须使用详细、通俗易懂的简体中文编写**，按类别写清楚**新增了什么功能、修复了什么问题、优化了哪些性能或使用体验**，**禁止使用英文撰写发布说明**。
 - **教训（2026-11-11 Note not found 事故）**：给高频共享函数（如 listNotes，被 60s 任务扫描轮询调用）挂副作用（清理类逻辑）时，必须先 grep 全部调用方评估放大效应——清理判定必须带时间护栏（只清 N 分钟前的数据），"正在使用中"的对象绝不能清；保存链路对"行不存在"要 upsert 自愈而不是抛错。
 
 # 数据删除铁律（用户明确要求，2026-11-16）
