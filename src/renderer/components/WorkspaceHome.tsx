@@ -1,3 +1,4 @@
+import { memo, useMemo } from "react";
 import { CalendarCheck, Clock, FolderOpen, Hash, Star } from "lucide-react";
 import type { NoteRecord } from "../../shared/types";
 import { formatTime } from "../utils/text";
@@ -31,16 +32,23 @@ function DocRow({ note, active, onOpen }: { note: NoteRecord; active: boolean; o
   );
 }
 
-export function WorkspaceHome(props: WorkspaceHomeProps) {
+export const WorkspaceHome = memo(function WorkspaceHome(props: WorkspaceHomeProps) {
   const { notes, activeId, allTags, onOpenNote, onOpenAll, onOpenTag } = props;
 
-  const live = notes.filter((note) => !note.trashedAt);
-  const recent = [...live].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)).slice(0, RECENT_LIMIT);
-  const favorites = live.filter((note) => note.favoriteAt);
-  const tagGroups = allTags
-    .map((tag) => ({ tag, notes: live.filter((note) => note.tags.includes(tag)) }))
-    .filter((group) => group.notes.length > 0);
-  const todayTasks = collectTodayTasks(notes);
+  const live = useMemo(() => notes.filter((note) => !note.trashedAt), [notes]);
+  const recent = useMemo(
+    () => [...live].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)).slice(0, RECENT_LIMIT),
+    [live]
+  );
+  const favorites = useMemo(() => live.filter((note) => note.favoriteAt), [live]);
+  const tagGroups = useMemo(
+    () =>
+      allTags
+        .map((tag) => ({ tag, notes: live.filter((note) => note.tags.includes(tag)) }))
+        .filter((group) => group.notes.length > 0),
+    [allTags, live]
+  );
+  const todayTasks = useMemo(() => collectTodayTasks(notes), [notes]);
   const localDateKey = localDateStr();
 
   return (
@@ -162,4 +170,4 @@ export function WorkspaceHome(props: WorkspaceHomeProps) {
       ) : null}
     </div>
   );
-}
+});

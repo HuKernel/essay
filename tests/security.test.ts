@@ -3,8 +3,10 @@ import {
   CURRENT_PIN_KDF_PARAMS,
   CURRENT_STORAGE_KDF_PARAMS,
   DEFAULT_SETTINGS,
+  clearStorageKeyCache,
   decodeStoredBytes,
   encodeStoredBytes,
+  getStorageKeyCacheSizeForTest,
   hashPin,
   hashPinScrypt,
   resolveVerifiedPin,
@@ -30,14 +32,20 @@ describe("security helpers", () => {
     expect(CURRENT_PIN_KDF_PARAMS.N).toBeLessThan(CURRENT_STORAGE_KDF_PARAMS.N);
   });
 
-  it("加密内容可以正确往返解密", () => {
+  it("加密内容可以正确往返解密并缓存会话密钥，锁定后可清空缓存", () => {
+    clearStorageKeyCache();
     const pin = "123456";
     const salt = "abcdef1234567890";
     const encoded = encodeStoredBytes(Buffer.from("hello", "utf8"), pin, salt, true);
     const envelope = JSON.parse(encoded.toString("utf8"));
     expect(envelope.kdf.N).toBe(CURRENT_STORAGE_KDF_PARAMS.N);
+    expect(getStorageKeyCacheSizeForTest()).toBe(1);
     const decoded = decodeStoredBytes(encoded, pin).toString("utf8");
     expect(decoded).toBe("hello");
+    expect(() => decodeStoredBytes(encoded, "wrong-pin")).toThrow();
+    expect(getStorageKeyCacheSizeForTest()).toBe(1);
+    clearStorageKeyCache();
+    expect(getStorageKeyCacheSizeForTest()).toBe(0);
   });
 
   it("明文内容不会被误判为加密", () => {

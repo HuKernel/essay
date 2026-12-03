@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
   ArchiveRestore,
@@ -66,7 +66,7 @@ function dayKeyOf(value: string | Date) {
   return `${date.getFullYear()}-${month}-${day}`;
 }
 
-export function DocumentListPage(props: DocumentListPageProps) {
+export const DocumentListPage = memo(function DocumentListPage(props: DocumentListPageProps) {
   const {
     viewMode,
     filteredNotes,
@@ -540,4 +540,4 @@ export function DocumentListPage(props: DocumentListPageProps) {
       ) : null}
     </div>
   );
-}
+});

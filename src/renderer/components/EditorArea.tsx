@@ -108,6 +108,16 @@ export function EditorArea(props: EditorAreaProps) {
   // 右键 mousedown 会改写选区（浏览器右键移动光标、表格插件破坏 CellSelection），
   // capture 阶段先快照，右键命中表格时恢复，保证右键菜单操作作用于原选区
   const tableCtxSelectionRef = useRef<Selection | null>(null);
+  const hoverTargetRef = useRef<EventTarget | null>(null);
+  const hoverRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (hoverRafRef.current !== null) {
+        window.cancelAnimationFrame(hoverRafRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const wrap = typeof editorWrapRef === "object" && editorWrapRef !== null ? editorWrapRef.current : null;
@@ -494,9 +504,22 @@ export function EditorArea(props: EditorAreaProps) {
       className="editor-wrap"
       onMouseMove={(event) => {
         if (event.buttons !== 0) return;
-        onHoverBlock(event.target);
+        if (event.target === hoverTargetRef.current) return;
+        hoverTargetRef.current = event.target;
+        if (hoverRafRef.current !== null) return;
+        hoverRafRef.current = window.requestAnimationFrame(() => {
+          hoverRafRef.current = null;
+          onHoverBlock(hoverTargetRef.current);
+        });
       }}
-      onMouseLeave={onLeave}
+      onMouseLeave={() => {
+        if (hoverRafRef.current !== null) {
+          window.cancelAnimationFrame(hoverRafRef.current);
+          hoverRafRef.current = null;
+        }
+        hoverTargetRef.current = null;
+        onLeave();
+      }}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) {
           event.preventDefault();

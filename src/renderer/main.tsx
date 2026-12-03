@@ -1,7 +1,6 @@
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import "./styles.css";
-import "katex/dist/katex.min.css";
 
 // 未捕获异常写入 console，经主进程 console-message 转发到 SUIJI_DEBUG_LOG
 window.addEventListener("error", (event) => {

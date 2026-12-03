@@ -32,7 +32,7 @@ import {
   Underline as UnderlineIcon,
   X
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import type { ChainedCommands, Editor } from "@tiptap/react";
 import { DOODLE_STYLES, type BlockFormat } from "../editor/block-format";
 import { FORMAT_COLORS, FONT_PRESETS, type FontPresetId } from "../constants";
@@ -87,7 +87,7 @@ function loadCustomStyles(): CustomBlockStyle[] {
   }
 }
 
-export function FormatPanel(props: FormatPanelProps) {
+export const FormatPanel = memo(function FormatPanel(props: FormatPanelProps) {
   const {
     editor,
     editorDisabled,
@@ -809,4 +809,4 @@ export function FormatPanel(props: FormatPanelProps) {
       ) : null}
     </aside>
   );
-}
+});

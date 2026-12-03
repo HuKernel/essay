@@ -1,3 +1,12 @@
+## 0.9.130 - 2026-12-03
+
+- **Storage Crypto Key Caching**: Added an LRU-bounded, SHA-256-indexed session key cache (`clearStorageKeyCache` on lock/PIN change/quit) in `src/main/security.ts`, avoiding repeated synchronous `scryptSync(N=2^18)` derivations across reads/writes when storage encryption is enabled.
+- **Cold Start & Persistence Optimization**: Separated fast path setup (`prepareStoragePaths`) so window creation runs in parallel with single-flight SQLite WASM initialization, optimized `syncJsonNotesToDatabase` to inspect only missing or recently modified shadow JSONs (`mtimeMs` vs `suiji.db`), removed unconditional `suiji.db` rewrites on clean startups, switched internal shadow JSONs to compact serialization, and added an in-memory `lastNoteBackupAt` cooldown cache in `backupExistingNoteIfStale`.
+- **Lean Auto-Save Payload**: Eliminated redundant `editor.getHTML()` DOM serialization on every 650ms auto-save in `saveActive` and updated `purgeBlankNotes` to match `"image"` nodes in `content_json`.
+- **Single-Editor Reuse & Hover/Transaction Throttling**: Reused a single Tiptap `Editor` instance across note switches by resetting `EditorState.create` (clearing undo history and plugin state cleanly), coalesced block hover tracking in `EditorArea` with `requestAnimationFrame` + same-target short-circuiting, and skipped 23-check `refreshEditorUi` scans on metadata-only transactions.
+- **On-Demand KaTeX Lazy Loading**: Removed eager `katex` JS and CSS preloads from `main.tsx` / `math-extension.tsx`, dynamically importing `katex` + `katex.min.css` (`~525 kB` JS + styles) only when a document actually renders a math node.
+- **Renderer Memoization & Lookups**: Wrapped `WorkspaceHome`, `DocumentListPage`, `TabBar`, `Sidebar`, `InfoPanel`, and `FormatPanel` in `React.memo`, memoized `WorkspaceHome` metrics, introduced O(1) `notesById` lookup, stabilized `allTags`/`allFolders`/`tabItems` via primitive keys, and pinned IPC listener subscriptions to refs.
+
 ## 0.9.129 - 2026-12-02
 
 - **Collapsible Block Floating Menu Fix**: Portaled `.collapsible-block-menu` to `.app-shell` (`position: fixed; z-index: 260;`) with viewport-aware positioning (`computeCollapsibleMenuPosition`) that flips above the trigger (`data-placement="top"`) near the bottom edge and dismisses on scroll out of view, preventing clipping by outer `.collapsible-block-content` (`overflow: hidden`) and stacking occlusion from nested or sibling collapsible blocks.

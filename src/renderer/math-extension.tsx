@@ -1,7 +1,28 @@
 import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { InputRule, Node, mergeAttributes } from "@tiptap/core";
 import { NodeViewWrapper, NodeViewProps, ReactNodeViewRenderer } from "@tiptap/react";
-import katex from "katex";
+
+type KatexApi = typeof import("katex")["default"];
+
+let katexInstance: KatexApi | null = null;
+let katexLoadPromise: Promise<KatexApi | null> | null = null;
+
+/** 仅在文档实际渲染到数学公式节点时按需动态加载 KaTeX 与样式，减少首屏加载体积 */
+export function ensureKatexLoaded(): Promise<KatexApi | null> {
+  if (katexInstance) return Promise.resolve(katexInstance);
+  if (!katexLoadPromise) {
+    katexLoadPromise = Promise.all([import("katex"), import("katex/dist/katex.min.css")])
+      .then(([mod]) => {
+        katexInstance = (mod.default ?? mod) as KatexApi;
+        return katexInstance;
+      })
+      .catch(() => {
+        katexLoadPromise = null;
+        return null;
+      });
+  }
+  return katexLoadPromise;
+}
 
 function escapeHtml(value: string) {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -35,7 +56,7 @@ function stopMathPanelEvents({ event }: { event: Event }) {
   );
 }
 
-export function renderLatex(latex: string, displayMode: boolean) {
+function renderLatexWith(katex: KatexApi, latex: string, displayMode: boolean) {
   try {
     return {
       html: katex.renderToString(latex, { displayMode, throwOnError: true, output: "htmlAndMathml" }),
@@ -55,16 +76,49 @@ export function renderLatex(latex: string, displayMode: boolean) {
   }
 }
 
+export function renderLatex(latex: string, displayMode: boolean) {
+  if (!katexInstance) {
+    return { html: `<code>${escapeHtml(latex)}</code>`, error: "" };
+  }
+  return renderLatexWith(katexInstance, latex, displayMode);
+}
+
+export async function renderLatexAsync(latex: string, displayMode: boolean) {
+  const katex = await ensureKatexLoaded();
+  if (!katex) {
+    return { html: `<code>${escapeHtml(latex)}</code>`, error: "" };
+  }
+  return renderLatexWith(katex, latex, displayMode);
+}
+
 function MathView({ node, updateAttributes, deleteNode, selected }: NodeViewProps) {
   const isBlock = node.type.name === "mathBlock";
   const latex = String(node.attrs.latex ?? "");
   const editOnCreate = Boolean(node.attrs.editOnCreate);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(latex);
+  const [katexReady, setKatexReady] = useState(() => Boolean(katexInstance));
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  const rendered = useMemo(() => renderLatex(latex, isBlock), [latex, isBlock]);
-  const draftRendered = useMemo(() => renderLatex(draft, isBlock), [draft, isBlock]);
+  useEffect(() => {
+    if (katexReady) return;
+    let active = true;
+    void ensureKatexLoaded().then((loaded) => {
+      if (active && loaded) setKatexReady(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, [katexReady]);
+
+  const rendered = useMemo(() => {
+    void katexReady;
+    return renderLatex(latex, isBlock);
+  }, [katexReady, latex, isBlock]);
+  const draftRendered = useMemo(() => {
+    void katexReady;
+    return renderLatex(draft, isBlock);
+  }, [katexReady, draft, isBlock]);
 
   useEffect(() => {
     if (editOnCreate && !editing) setEditing(true);

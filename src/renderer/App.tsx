@@ -1,7 +1,7 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useEditor } from "@tiptap/react";
 import type { JSONContent } from "@tiptap/react";
-import { TextSelection } from "@tiptap/pm/state";
+import { EditorState, TextSelection } from "@tiptap/pm/state";
 import { Fragment, Slice } from "@tiptap/pm/model";
 import StarterKit from "@tiptap/starter-kit";
 import { HrVariantExtension } from "./editor/hr-variant";
@@ -381,10 +381,37 @@ export default function App() {
     openInNewTab(note.id, { skipSave: true });
   }
 
-  const tabItems = tabs.map((noteId) => {
-    const note = notes.find((item) => item.id === noteId);
-    return { noteId, title: note?.title ?? "", dirty: noteId === activeId && saveState === "dirty" };
-  });
+  const handleSelectTab = useCallback((index: number) => {
+    selectTabRef.current(index);
+  }, []);
+  const handleCloseTabOne = useCallback((index: number) => {
+    void closeTabsWithScopeRef.current(index, "one");
+  }, []);
+  const handleCloseTabOthers = useCallback((index: number) => {
+    void closeTabsWithScopeRef.current(index, "others");
+  }, []);
+  const handleCloseTabLeft = useCallback((index: number) => {
+    void closeTabsWithScopeRef.current(index, "left");
+  }, []);
+  const handleCloseTabRight = useCallback((index: number) => {
+    void closeTabsWithScopeRef.current(index, "right");
+  }, []);
+  const handleOpenNewTab = useCallback(() => {
+    void openNewTabRef.current();
+  }, []);
+  const handleOpenNoteReader = useCallback((id: string) => {
+    openNoteInReaderRef.current(id);
+  }, []);
+  const handleWorkspaceOpenAll = useCallback(() => {
+    setViewMode("active");
+    setCenterView("list");
+  }, []);
+  const handleWorkspaceOpenTag = useCallback((tag: string) => {
+    setSelectedTag(tag);
+    setViewMode("active");
+    setCenterView("list");
+  }, []);
+
   const [palette, setPalette] = useState<"all" | "notes" | null>(null);
   const [focusMode, setFocusMode] = useState(false);
   const preFocusStateRef = useRef<{ sidebarCollapsed: boolean; infoPanelOpen: boolean } | null>(null);
@@ -423,12 +450,22 @@ export default function App() {
   const [, setEditorUiTick] = useState(0);
   const activeIdRef = useRef("");
   const notesRef = useRef<NoteRecord[]>([]);
+  const activeNoteTrashedRef = useRef(false);
+  const loadedEditorDocKeyRef = useRef("");
   const slashCommandsRef = useRef<BlockMenuCommand[]>([]);
   const revisionRef = useRef(0);
   const saveStateRef = useRef<SaveState>("idle");
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const toastTimerRef = useRef<number | null>(null);
   const selectNoteRef = useRef<(id: string) => void>(() => {});
+  const openNoteInReaderRef = useRef<(id: string) => void>(() => {});
+  const selectTabRef = useRef<(index: number) => void>(() => {});
+  const closeTabsWithScopeRef = useRef<(targetIndex: number, scope: TabCloseScope) => Promise<void>>(async () => {});
+  const openNewTabRef = useRef<() => Promise<void>>(async () => {});
+  const insertImageRef = useRef<(file: File | undefined, atPos?: number) => Promise<void>>(async () => {});
+  const handleOpenHistoryRef = useRef<() => Promise<void>>(async () => {});
+  const handleExportRef = useRef<(format: ExportFormat) => Promise<void>>(async () => {});
+  const handleBatchExportRef = useRef<(format: BatchExportFormat) => Promise<void>>(async () => {});
   const pendingBlockScrollRef = useRef<{ text: string } | null>(null);
 
   const {
@@ -491,8 +528,29 @@ export default function App() {
     onRequireUnlock: () => setPrivacyLocked(true)
   });
 
-  const activeNote = useMemo(() => notes.find((note) => note.id === activeId) ?? null, [activeId, notes]);
+  const notesById = useMemo(() => new Map(notes.map((note) => [note.id, note])), [notes]);
+  const activeNote = activeId ? notesById.get(activeId) ?? null : null;
   const activeContentLoaded = Boolean(activeNote && loadedNoteIds.has(activeNote.id));
+  const activeTabDirty = saveState === "dirty";
+  const tabItemsKey = useMemo(
+    () =>
+      JSON.stringify(
+        tabs.map((noteId) => {
+          const note = notesById.get(noteId);
+          return [noteId, note?.title ?? "", noteId === activeId && activeTabDirty];
+        })
+      ),
+    [activeId, activeTabDirty, notesById, tabs]
+  );
+  const tabItems = useMemo(
+    () =>
+      (JSON.parse(tabItemsKey) as Array<[string, string, boolean]>).map(([noteId, noteTitle, dirty]) => ({
+        noteId,
+        title: noteTitle,
+        dirty
+      })),
+    [tabItemsKey]
+  );
 
   const markDirty = useCallback(() => {
     revisionRef.current += 1;
@@ -583,9 +641,9 @@ export default function App() {
         getCommands: () => slashCommandsRef.current
       })
     ],
-    content: activeNote?.content,
+    content: { type: "doc", content: [{ type: "paragraph" }] },
     editable: true,
-    autofocus: "end",
+    autofocus: false,
     // 关闭 tiptap 默认的"每次 transaction 重渲染"：拖选时每秒几十个 transaction
     // 会导致整个 App 重渲染、选区闪烁。UI 状态改为按签名变化才刷新（见 refreshEditorUi）
     shouldRerenderOnTransaction: false,
@@ -602,7 +660,7 @@ export default function App() {
         // 笔记互链：suiji-note://<id> 直接在应用内跳转
         if (href.startsWith("suiji-note://")) {
           const id = decodeURIComponent(href.slice("suiji-note://".length));
-          if (notesRef.current.some((note) => note.id === id)) void handleSelectNote(id);
+          if (notesRef.current.some((note) => note.id === id)) selectNoteRef.current(id);
           return true;
         }
         void window.suiji.openExternalLink(href);
@@ -616,7 +674,7 @@ export default function App() {
         const imageFile = Array.from(clipboardData.files).find((item) => item.type.startsWith("image/"));
         if (imageFile) {
           event.preventDefault();
-          void handleInsertImage(imageFile);
+          void insertImageRef.current(imageFile);
           return true;
         }
         const text = clipboardData.getData("text/plain") ?? "";
@@ -678,32 +736,35 @@ export default function App() {
         if (!imageFile) return false;
         event.preventDefault();
         const pos = view.posAtCoords({ left: event.clientX, top: event.clientY });
-        void handleInsertImage(imageFile, pos?.pos);
+        void insertImageRef.current(imageFile, pos?.pos);
         return true;
       }
     },
-    onTransaction: ({ editor }) => {
-      // 覆盖选区移动、文档修改、storedMarks（空选区切换加粗等）全部 UI 相关变化
-      refreshEditorUi(editor);
+    onTransaction: ({ editor: instance, transaction }) => {
+      // Hover / 查找高亮等纯装饰 Meta 事务不改变正文与选区格式，跳过 23 项 isActive 检查
+      if (!transaction.docChanged && !transaction.selectionSet && !transaction.storedMarksSet) {
+        return;
+      }
+      refreshEditorUi(instance);
     },
-    onSelectionUpdate: ({ editor }) => {
-      setTableToolbarVisible(editor.isActive("table") && !activeNote?.trashedAt);
-      window.requestAnimationFrame(syncCurrentEditorBlock);
+    onSelectionUpdate: ({ editor: instance }) => {
+      setTableToolbarVisible(instance.isActive("table") && !activeNoteTrashedRef.current);
+      window.requestAnimationFrame(() => syncCurrentEditorBlock(instance));
     },
-    onUpdate: ({ editor }) => {
+    onUpdate: ({ editor: instance }) => {
       markDirty();
-      setTableToolbarVisible(editor.isActive("table") && !activeNote?.trashedAt);
+      setTableToolbarVisible(instance.isActive("table") && !activeNoteTrashedRef.current);
       if (outlineTimerRef.current) window.clearTimeout(outlineTimerRef.current);
       outlineTimerRef.current = window.setTimeout(() => {
-        if (editor.isDestroyed) return;
-        const content = editor.getJSON();
+        if (instance.isDestroyed) return;
+        const content = instance.getJSON();
         setEditorText(getContentPlainText(content));
-        setOutlineItems(extractOutline(editor));
+        setOutlineItems(extractOutline(instance));
         outlineTimerRef.current = null;
       }, 500);
-      window.requestAnimationFrame(syncCurrentEditorBlock);
+      window.requestAnimationFrame(() => syncCurrentEditorBlock(instance));
     }
-  }, [activeContentLoaded, activeNote?.id, editorReloadNonce]);
+  }, []);
 
   const currentBlockFormat = getCurrentBlockFormat(editor);
   const currentFontPresetId = getCurrentFontPresetId(settings?.fontFamily);
@@ -712,12 +773,12 @@ export default function App() {
     FORMAT_COLORS.find((color) => color.id === currentBlockFormat.colorToken)?.swatch ||
     "#316ee8";
 
-  function syncCurrentEditorBlock() {
-    if (!editor || editor.isDestroyed) return;
-    const next = interactiveBlockPosAt(editor.state, editor.state.selection.from);
+  function syncCurrentEditorBlock(targetEditor: ActiveEditor | null = editor) {
+    if (!targetEditor || targetEditor.isDestroyed) return;
+    const next = interactiveBlockPosAt(targetEditor.state, targetEditor.state.selection.from);
     if (anchorPosRef.current === next) return;
     anchorPosRef.current = next;
-    setInteractiveBlocks(editor, hoverPosRef.current, next);
+    setInteractiveBlocks(targetEditor, hoverPosRef.current, next);
   }
 
   function updateHoveredEditorBlock(target: EventTarget | null) {
@@ -960,11 +1021,42 @@ export default function App() {
 
   useEffect(() => {
     if (!editor) return;
-    window.requestAnimationFrame(syncCurrentEditorBlock);
+    window.requestAnimationFrame(() => syncCurrentEditorBlock(editor));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeNote?.id, editor]);
 
   useEffect(() => {
-    if (!editor || !activeNote || !loadedNoteIds.has(activeNote.id)) return;
+    if (!editor) return;
+    if (!activeNote || !loadedNoteIds.has(activeNote.id)) {
+      loadedEditorDocKeyRef.current = "";
+      return;
+    }
+    const docKey = `${activeNote.id}:${editorReloadNonce}`;
+    if (loadedEditorDocKeyRef.current === docKey) return;
+    loadedEditorDocKeyRef.current = docKey;
+
+    if (outlineTimerRef.current) {
+      window.clearTimeout(outlineTimerRef.current);
+      outlineTimerRef.current = null;
+    }
+
+    let nextDoc;
+    try {
+      nextDoc = editor.schema.nodeFromJSON(activeNote.content ?? { type: "doc", content: [{ type: "paragraph" }] });
+    } catch {
+      nextDoc = editor.schema.nodeFromJSON({ type: "doc", content: [{ type: "paragraph" }] });
+    }
+    hoverPosRef.current = -1;
+    anchorPosRef.current = -1;
+    const nextState = EditorState.create({
+      schema: editor.state.schema,
+      doc: nextDoc,
+      plugins: editor.state.plugins
+    });
+    editor.view.updateState(nextState);
+    editor.setEditable(!activeNote.trashedAt, false);
+    activeNoteTrashedRef.current = Boolean(activeNote.trashedAt);
+
     setTitle(activeNote.title);
     setTitleEditing(false);
     setTagsDraft(activeNote.tags.join(", "));
@@ -978,6 +1070,7 @@ export default function App() {
     setOutlineItems(extractOutline(editor));
     setTableToolbarVisible(editor.isActive("table") && !activeNote.trashedAt);
     refreshEditorUi(editor);
+    window.requestAnimationFrame(() => syncCurrentEditorBlock(editor));
     const pendingBlock = pendingBlockScrollRef.current;
     pendingBlockScrollRef.current = null;
     let located = false;
@@ -997,11 +1090,13 @@ export default function App() {
     }
     revisionRef.current = 0;
     setSaveState("saved");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeContentLoaded, activeNote?.id, editor, editorReloadNonce]);
 
   useEffect(() => {
+    activeNoteTrashedRef.current = Boolean(activeNote?.trashedAt);
     if (!editor) return;
-    editor.setEditable(!activeNote?.trashedAt);
+    editor.setEditable(!activeNote?.trashedAt, false);
     setTableToolbarVisible(editor.isActive("table") && !activeNote?.trashedAt);
   }, [activeNote?.trashedAt, editor]);
 
@@ -1363,7 +1458,8 @@ export default function App() {
         tags: parseTagsInput(tagsDraft),
         folder: normalizeFolderInput(folderDraft),
         content,
-        html: editor.getHTML(),
+        // HTML 导出直接基于 content JSON 渲染，自动保存不再序列化整篇 DOM HTML
+        html: "",
         plainText: getContentPlainText(content)
       };
 
@@ -1374,7 +1470,15 @@ export default function App() {
 
   useEffect(() => {
     saveActiveRef.current = saveActive;
-  }, [saveActive]);
+    insertImageRef.current = handleInsertImage;
+    handleOpenHistoryRef.current = handleOpenHistory;
+    handleExportRef.current = handleExport;
+    handleBatchExportRef.current = handleBatchExport;
+    openNoteInReaderRef.current = openNoteInReader;
+    selectTabRef.current = selectTab;
+    closeTabsWithScopeRef.current = closeTabsWithScope;
+    openNewTabRef.current = openNewTab;
+  });
 
   useEffect(() => {
     if (saveState !== "dirty") return;
@@ -1386,16 +1490,16 @@ export default function App() {
 
   useEffect(() => {
     return window.suiji.onFlushRequest(async () => {
-      const saved = await saveActive({ skipClean: true });
+      const saved = await saveActiveRef.current({ skipClean: true });
       if (saved === null) throw new Error("save failed");
     });
-  }, [saveActive]);
+  }, []);
 
   useEffect(() => {
     const disposeSave =
       typeof window.suiji.onSaveRequest === "function"
         ? window.suiji.onSaveRequest(() => {
-            void saveActive();
+            void saveActiveRef.current();
           })
         : () => {};
     const disposeSettings =
@@ -1407,19 +1511,19 @@ export default function App() {
     const disposeHistory =
       typeof window.suiji.onOpenHistory === "function"
         ? window.suiji.onOpenHistory(() => {
-            void handleOpenHistory();
+            void handleOpenHistoryRef.current();
           })
         : () => {};
     const disposeExport =
       typeof window.suiji.onExportNote === "function"
         ? window.suiji.onExportNote((format) => {
-            void handleExport(format);
+            void handleExportRef.current(format);
           })
         : () => {};
     const disposeBatchExport =
       typeof window.suiji.onBatchExport === "function"
         ? window.suiji.onBatchExport((format) => {
-            void handleBatchExport(format);
+            void handleBatchExportRef.current(format);
           })
         : () => {};
     return () => {
@@ -1429,7 +1533,8 @@ export default function App() {
       disposeExport();
       disposeBatchExport();
     };
-  }, [handleBatchExport, handleExport, handleOpenHistory, saveActive]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const searchSyntax = useMemo(() => parseSearchSyntax(query), [query]);
   const searchKeyword = searchSyntax.text;
@@ -1497,17 +1602,27 @@ export default function App() {
     return filtered;
   }, [ftsMatchedIdSet, listSort, notes, searchSyntax, selectedFolder, selectedTag, viewMode]);
 
-  const allTags = useMemo(() => {
-    return Array.from(new Set(notes.filter((note) => !note.trashedAt).flatMap((note) => note.tags))).sort((a, b) =>
-      a.localeCompare(b, "zh-CN")
-    );
-  }, [notes]);
+  const allTagsKey = useMemo(
+    () =>
+      JSON.stringify(
+        Array.from(new Set(notes.filter((note) => !note.trashedAt).flatMap((note) => note.tags))).sort((a, b) =>
+          a.localeCompare(b, "zh-CN")
+        )
+      ),
+    [notes]
+  );
+  const allTags = useMemo(() => JSON.parse(allTagsKey) as string[], [allTagsKey]);
 
-  const allFolders = useMemo(() => {
-    return Array.from(new Set(notes.filter((note) => !note.trashedAt && note.folder).map((note) => note.folder))).sort(
-      (a, b) => a.localeCompare(b, "zh-CN")
-    );
-  }, [notes]);
+  const allFoldersKey = useMemo(
+    () =>
+      JSON.stringify(
+        Array.from(new Set(notes.filter((note) => !note.trashedAt && note.folder).map((note) => note.folder))).sort(
+          (a, b) => a.localeCompare(b, "zh-CN")
+        )
+      ),
+    [notes]
+  );
+  const allFolders = useMemo(() => JSON.parse(allFoldersKey) as string[], [allFoldersKey]);
 
   useEffect(() => {
     if (viewMode !== "tasks") return;
@@ -2636,7 +2751,7 @@ export default function App() {
                   <>
                     <span className="app-breadcrumb-sep" aria-hidden="true">/</span>
                     <button type="button" onClick={() => openNoteInReader(activeNote.parentId as string)}>
-                      {notes.find((note) => note.id === activeNote.parentId)?.title || "父页面"}
+                      {notesById.get(activeNote.parentId)?.title || "父页面"}
                     </button>
                   </>
                 ) : null}
@@ -2746,12 +2861,12 @@ export default function App() {
           <TabBar
             tabs={tabItems}
             activeIndex={activeTabIndex}
-            onSelect={selectTab}
-            onClose={(index) => void closeTabsWithScope(index, "one")}
-            onCloseOthers={(index) => void closeTabsWithScope(index, "others")}
-            onCloseLeft={(index) => void closeTabsWithScope(index, "left")}
-            onCloseRight={(index) => void closeTabsWithScope(index, "right")}
-            onNew={() => void openNewTab()}
+            onSelect={handleSelectTab}
+            onClose={handleCloseTabOne}
+            onCloseOthers={handleCloseTabOthers}
+            onCloseLeft={handleCloseTabLeft}
+            onCloseRight={handleCloseTabRight}
+            onNew={handleOpenNewTab}
           />
           <div className="workspace-main">
             {centerView === "home" ? (
@@ -2759,16 +2874,9 @@ export default function App() {
                 notes={notes}
                 activeId={activeId}
                 allTags={allTags}
-                onOpenNote={openNoteInReader}
-                onOpenAll={() => {
-                  setViewMode("active");
-                  setCenterView("list");
-                }}
-                onOpenTag={(tag) => {
-                  setSelectedTag(tag);
-                  setViewMode("active");
-                  setCenterView("list");
-                }}
+                onOpenNote={handleOpenNoteReader}
+                onOpenAll={handleWorkspaceOpenAll}
+                onOpenTag={handleWorkspaceOpenTag}
               />
             ) : null}
             {centerView === "list" ? (

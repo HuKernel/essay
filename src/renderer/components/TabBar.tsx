@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { Plus, X } from "lucide-react";
 
 export type TabItem = { noteId: string; title: string; dirty: boolean };
@@ -21,7 +21,7 @@ type TabMenuState = {
 };
 
 /** 多标签条：仅在多于一个标签时渲染，支持中键关闭与右键批量关闭菜单 */
-export function TabBar({
+export const TabBar = memo(function TabBar({
   tabs,
   activeIndex,
   onSelect,
@@ -172,4 +172,4 @@ export function TabBar({
       ) : null}
     </>
   );
-}
+});

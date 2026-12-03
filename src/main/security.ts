@@ -216,8 +216,53 @@ export function sanitizeStoredSettings(raw: Partial<StoredSettings>): StoredSett
   };
 }
 
+const STORAGE_KEY_CACHE_LIMIT = 8;
+const storageKeyCache = new Map<string, Buffer>();
+
+function storageKeyCacheId(pin: string, salt: string, kdf: ScryptKdfParams) {
+  return createHash("sha256").update(`${kdf.N}:${kdf.r}:${kdf.p}:${kdf.maxmem}:${salt}\0${pin}`).digest("hex");
+}
+
+function storeDerivedStorageKey(cacheId: string, key: Buffer) {
+  if (storageKeyCache.has(cacheId)) {
+    storageKeyCache.delete(cacheId);
+  } else if (storageKeyCache.size >= STORAGE_KEY_CACHE_LIMIT) {
+    const oldest = storageKeyCache.keys().next().value;
+    if (oldest !== undefined) {
+      storageKeyCache.get(oldest)?.fill(0);
+      storageKeyCache.delete(oldest);
+    }
+  }
+  storageKeyCache.set(cacheId, key);
+}
+
+/** 擦除并清空进程内派生存储密钥缓存（锁定或退出时调用） */
+export function clearStorageKeyCache() {
+  for (const key of storageKeyCache.values()) {
+    key.fill(0);
+  }
+  storageKeyCache.clear();
+}
+
+export function getStorageKeyCacheSizeForTest() {
+  return storageKeyCache.size;
+}
+
 function deriveStorageKey(pin: string, salt: string, kdf: ScryptKdfParams) {
   return scryptSync(pin, `${salt}:storage`, 32, kdf);
+}
+
+function getOrDeriveStorageKey(pin: string, salt: string, kdf: ScryptKdfParams, cacheOnMiss: boolean) {
+  const cacheId = storageKeyCacheId(pin, salt, kdf);
+  const cached = storageKeyCache.get(cacheId);
+  if (cached) {
+    storageKeyCache.delete(cacheId);
+    storageKeyCache.set(cacheId, cached);
+    return { key: cached, cacheId, cachedHit: true };
+  }
+  const key = deriveStorageKey(pin, salt, kdf);
+  if (cacheOnMiss) storeDerivedStorageKey(cacheId, key);
+  return { key, cacheId, cachedHit: false };
 }
 
 function parseEncryptedEnvelope(raw: Buffer): EncryptedEnvelope | null {
@@ -251,7 +296,7 @@ export function encodeStoredBytes(content: Uint8Array, pin: string | null, salt:
     throw new Error("Storage key unavailable");
   }
   const iv = randomBytes(12);
-  const key = deriveStorageKey(pin, salt, CURRENT_STORAGE_KDF_PARAMS);
+  const { key } = getOrDeriveStorageKey(pin, salt, CURRENT_STORAGE_KDF_PARAMS, true);
   const cipher = createCipheriv("aes-256-gcm", key, iv);
   const encrypted = Buffer.concat([cipher.update(Buffer.from(content)), cipher.final()]);
   const envelope: EncryptedEnvelope = {
@@ -273,8 +318,19 @@ export function decodeStoredBytes(content: Buffer, pin: string | null) {
   if (!pin) {
     throw new Error("Storage locked");
   }
-  const key = deriveStorageKey(pin, envelope.salt, envelope.kdf ?? LEGACY_STORAGE_KDF_PARAMS);
+  const kdf = envelope.kdf ?? LEGACY_STORAGE_KDF_PARAMS;
+  const { key, cacheId, cachedHit } = getOrDeriveStorageKey(pin, envelope.salt, kdf, false);
   const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(envelope.iv, "base64"));
   decipher.setAuthTag(Buffer.from(envelope.tag, "base64"));
-  return Buffer.concat([decipher.update(Buffer.from(envelope.data, "base64")), decipher.final()]);
+  try {
+    const plain = Buffer.concat([decipher.update(Buffer.from(envelope.data, "base64")), decipher.final()]);
+    // 仅在认证解密成功后写入缓存，避免错误口令探测驱逐已有密钥
+    if (!cachedHit) {
+      storeDerivedStorageKey(cacheId, key);
+    }
+    return plain;
+  } catch (error) {
+    if (!cachedHit) key.fill(0);
+    throw error;
+  }
 }

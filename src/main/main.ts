@@ -43,6 +43,7 @@ import {
   MAX_BACKUP_HISTORY_LIMIT,
   MAX_PIN_LENGTH,
   StoredSettings,
+  clearStorageKeyCache,
   decodeStoredBytes,
   encodeStoredBytes,
   hashPin,
@@ -138,11 +139,13 @@ let sqliteRuntimePromise: Promise<any> | null = null;
 let sqliteRuntime: any = null;
 let notesDb: any = null;
 let notesDbDirty = false;
+let notesDbInitPromise: Promise<void> | null = null;
 let notesDbFlushTimer: NodeJS.Timeout | null = null;
 let notesDbFlushDeadline = 0;
 let notesDbPersistQueue: Promise<void> = Promise.resolve();
 let settingsCache: StoredSettings | null = null;
 let activePrivacyPin: string | null = null;
+const lastNoteBackupAt = new Map<string, number>();
 let idleLockTimer: NodeJS.Timeout | null = null;
 let idleLockTriggered = false;
 let pinFailureCount = 0;
@@ -272,7 +275,7 @@ async function writeStorageConfig(config: StorageConfig) {
   await syncCustomDataRootHint(typeof config.dataRoot === "string" ? config.dataRoot : "");
 }
 
-async function ensureStorage() {
+async function prepareStoragePaths() {
   const config = await readStorageConfig();
   const configuredRoot = typeof config.dataRoot === "string" && config.dataRoot.trim() ? config.dataRoot.trim() : "";
   await syncCustomDataRootHint(configuredRoot);
@@ -289,7 +292,12 @@ async function ensureStorage() {
   await fs.mkdir(attachmentsDir, { recursive: true });
   await recoverInterruptedStorageReconfiguration(dataRoot);
   settingsCache = null;
-  const settings = await readStoredSettings();
+  lastNoteBackupAt.clear();
+  return readStoredSettings();
+}
+
+async function ensureStorage() {
+  const settings = await prepareStoragePaths();
   if (isStorageEncryptionEnabled(settings) && !activePrivacyPin) {
     if (notesDb) {
       notesDb.close();
@@ -301,6 +309,7 @@ async function ensureStorage() {
     await initializeNotesDatabase(settings);
   } catch (error) {
     if (isStorageEncryptionEnabled(settings)) {
+      clearStorageKeyCache();
       activePrivacyPin = null;
       if (notesDb) {
         notesDb.close();
@@ -369,13 +378,15 @@ async function writeStoredBytesFile(filePath: string, content: Uint8Array, setti
   await atomicWriteBytes(filePath, payload);
 }
 
-async function writeStoredJsonFile(filePath: string, value: unknown, settings: StoredSettings) {
-  await writeStoredBytesFile(filePath, Buffer.from(JSON.stringify(value, null, 2), "utf8"), settings);
+async function writeStoredJsonFile(filePath: string, value: unknown, settings: StoredSettings, pretty = true) {
+  const text = pretty ? JSON.stringify(value, null, 2) : JSON.stringify(value);
+  await writeStoredBytesFile(filePath, Buffer.from(text, "utf8"), settings);
 }
 
 async function writeNoteShadowFile(note: NoteRecord, settingsOverride?: StoredSettings) {
   const settings = settingsOverride ?? (await readStoredSettings());
-  await writeStoredJsonFile(notePath(note.id), note, settings);
+  // 内部影子 JSON 采用紧凑序列化，减少自动保存写盘体积与耗时
+  await writeStoredJsonFile(notePath(note.id), note, settings, false);
 }
 
 async function writeEncryptedBackupExport(filePath: string, value: unknown, pin: string) {
@@ -410,10 +421,17 @@ async function ensureNotesDatabaseReady() {
   if (isStorageEncryptionEnabled(settings) && !activePrivacyPin) {
     throw new Error("Storage locked");
   }
+  if (notesDbInitPromise) {
+    await notesDbInitPromise;
+  }
   if (!notesDb) {
     await initializeNotesDatabase(settings);
   }
   return settings;
+}
+
+function noteBackupCacheKey(prefix: string, id: string) {
+  return `${prefix}:${id}`;
 }
 
 async function backupExistingNote(id: string, prefix = "note") {
@@ -422,6 +440,7 @@ async function backupExistingNote(id: string, prefix = "note") {
   try {
     const note = await readNote(id);
     await writeStoredJsonFile(backupPath(prefix, id), note, settings);
+    lastNoteBackupAt.set(noteBackupCacheKey(prefix, id), Date.now());
   } catch {
     // No backup is needed when the note does not exist yet.
   }
@@ -430,17 +449,27 @@ async function backupExistingNote(id: string, prefix = "note") {
 async function backupExistingNoteIfStale(id: string, prefix = "note", minIntervalMs = EDIT_BACKUP_INTERVAL_MS) {
   const settings = await readStoredSettings();
   if (!settings.backupHistoryEnabled) return;
+  const cacheKey = noteBackupCacheKey(prefix, id);
+  const now = Date.now();
+  const cachedAt = lastNoteBackupAt.get(cacheKey);
+  if (cachedAt !== undefined && now - cachedAt < minIntervalMs) {
+    return;
+  }
   try {
     const entries = await fs.readdir(backupsDir, { withFileTypes: true });
-    const hasRecentBackup = await Promise.all(
+    const mtimes = await Promise.all(
       entries
         .filter((entry) => entry.isFile() && entry.name.startsWith(`${prefix}-`) && entry.name.endsWith(`-${id}.json`))
         .map(async (entry) => {
           const stat = await fs.stat(path.join(backupsDir, entry.name));
-          return Date.now() - stat.mtimeMs < minIntervalMs;
+          return stat.mtimeMs;
         })
     );
-    if (hasRecentBackup.some(Boolean)) return;
+    const latestMtime = mtimes.reduce((max, value) => (value > max ? value : max), 0);
+    if (latestMtime > 0) {
+      lastNoteBackupAt.set(cacheKey, latestMtime);
+      if (now - latestMtime < minIntervalMs) return;
+    }
   } catch {
     // Fall through to a best-effort backup when checking existing backups fails.
   }
@@ -469,7 +498,10 @@ async function pruneBackups() {
     );
     // 先按时间清（超期备份、超过一天的写入中断残留），再对每篇笔记分别按份数封顶
     const deletions = backupFilesToDelete(files, limit, now, BACKUP_MAX_AGE_MS, TMP_MAX_AGE_MS);
-    await Promise.all(deletions.map((file) => fs.rm(file.filePath, { force: true })));
+    if (deletions.length > 0) {
+      lastNoteBackupAt.clear();
+      await Promise.all(deletions.map((file) => fs.rm(file.filePath, { force: true })));
+    }
   } catch {
     // Backup pruning should never block note saving.
   }
@@ -1147,37 +1179,66 @@ function updateNoteMetaFields(
   dbExec(`UPDATE notes SET ${columns.join(", ")} WHERE id = ?`, values);
 }
 
-async function syncJsonNotesToDatabase() {
-  const files = await fs.readdir(notesDir).catch(() => []);
-  const noteFiles = files.filter(
-    (file) => file.endsWith(".json") && NOTE_ID_PATTERN.test(path.basename(file, ".json"))
-  );
-  if (noteFiles.length === 0) return;
+const SYNC_MTIME_SLACK_MS = 5_000;
+
+async function syncJsonNotesToDatabase(dbMtimeMs = 0): Promise<boolean> {
+  const entries = await fs.readdir(notesDir, { withFileTypes: true }).catch(() => []);
+  const noteFiles = entries
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".json") && NOTE_ID_PATTERN.test(path.basename(entry.name, ".json")))
+    .map((entry) => entry.name);
+  if (noteFiles.length === 0) return false;
+
+  // 先只查 id 列表，已存在且早于 db 的影子 JSON 跳过读取解密与全库比对
+  const existingIds = new Set(dbRows<{ id: string }>("SELECT id FROM notes").map((row) => row.id));
+  const candidates: string[] = [];
+
+  if (dbMtimeMs <= 0) {
+    candidates.push(...noteFiles);
+  } else {
+    await Promise.all(
+      noteFiles.map(async (file) => {
+        const id = path.basename(file, ".json");
+        if (!existingIds.has(id)) {
+          candidates.push(file);
+          return;
+        }
+        const stat = await fs.stat(path.join(notesDir, file)).catch(() => null);
+        if (!stat || stat.mtimeMs + SYNC_MTIME_SLACK_MS >= dbMtimeMs) {
+          candidates.push(file);
+        }
+      })
+    );
+  }
+
+  if (candidates.length === 0) return false;
 
   const corruptDir = path.join(notesDir, "corrupt");
-  const existingRows = dbRows<NoteDbRow>(
-    `SELECT
-      id, title, excerpt, tags_json, folder, favorite_at, archived_at, trashed_at,
-      pinned_at, content_json, html, plain_text, created_at, updated_at
-    FROM notes`
-  );
-  const existingNotes = new Map(existingRows.map((row) => [row.id, noteFromDbRow(row)]));
   let changed = false;
 
   dbExec("BEGIN");
   try {
-    for (const file of noteFiles) {
+    for (const file of candidates) {
       const filePath = path.join(notesDir, file);
       try {
         const raw = await readStoredTextFile(filePath);
         const note = normalizeNote(JSON.parse(raw));
-        const existing = existingNotes.get(note.id);
+        const existingRow = existingIds.has(note.id)
+          ? dbRows<NoteDbRow>(
+              `SELECT
+                id, title, excerpt, tags_json, folder, favorite_at, archived_at, trashed_at,
+                pinned_at, content_json, html, plain_text, created_at, updated_at
+              FROM notes WHERE id = ?`,
+              [note.id]
+            )[0]
+          : undefined;
+        const existing = existingRow ? noteFromDbRow(existingRow) : undefined;
         const shouldSync =
           !existing ||
           Date.parse(note.updatedAt) > Date.parse(existing.updatedAt) ||
           (note.updatedAt === existing.updatedAt && JSON.stringify(note) !== JSON.stringify(existing));
         if (shouldSync) {
           upsertNoteInDatabase(note);
+          existingIds.add(note.id);
           changed = true;
         }
       } catch {
@@ -1192,32 +1253,52 @@ async function syncJsonNotesToDatabase() {
   }
   if (changed) {
     notesDbDirty = true;
-    await persistNotesDatabase();
   }
+  return changed;
 }
 
 async function initializeNotesDatabase(settings?: StoredSettings) {
-  const effectiveSettings = settings ?? (await readStoredSettings());
-  if (notesDb) {
-    notesDb.close();
-    notesDb = null;
-  }
+  if (notesDbInitPromise) return notesDbInitPromise;
+  const initTask = (async () => {
+    const effectiveSettings = settings ?? (await readStoredSettings());
+    if (notesDb) {
+      notesDb.close();
+      notesDb = null;
+    }
+    notesDbDirty = false;
 
-  const sqlite3 = await loadSqliteRuntime();
+    const sqlite3 = await loadSqliteRuntime();
+    let loadedExistingDb = false;
+    let dbMtimeMs = 0;
+    try {
+      const [bytes, stat] = await Promise.all([readStoredBytesFile(databasePath), fs.stat(databasePath)]);
+      sqlite3.capi.sqlite3_js_posix_create_file(databaseVirtualPath, bytes);
+      loadedExistingDb = true;
+      dbMtimeMs = stat.mtimeMs;
+    } catch {
+      // A missing database file means this is the first launch for the data directory.
+    }
+
+    notesDb = new sqlite3.oo1.DB(databaseVirtualPath, "c");
+    sqlite3.capi.sqlite3_trace_v2(notesDb.pointer, 0, 0, 0);
+    ensureNotesSchema();
+    const jsonChanged = await syncJsonNotesToDatabase(loadedExistingDb ? dbMtimeMs : 0);
+    backfillNoteLinksIfNeeded();
+    if (!loadedExistingDb) {
+      notesDbDirty = true;
+    }
+    if (notesDbDirty || jsonChanged) {
+      await persistNotesDatabase(effectiveSettings);
+    }
+  })();
+  notesDbInitPromise = initTask;
   try {
-    const bytes = await readStoredBytesFile(databasePath);
-    sqlite3.capi.sqlite3_js_posix_create_file(databaseVirtualPath, bytes);
-  } catch {
-    // A missing database file means this is the first launch for the data directory.
+    await initTask;
+  } finally {
+    if (notesDbInitPromise === initTask) {
+      notesDbInitPromise = null;
+    }
   }
-
-  notesDb = new sqlite3.oo1.DB(databaseVirtualPath, "c");
-  sqlite3.capi.sqlite3_trace_v2(notesDb.pointer, 0, 0, 0);
-  ensureNotesSchema();
-  await syncJsonNotesToDatabase();
-  backfillNoteLinksIfNeeded();
-  notesDbDirty = true;
-  await persistNotesDatabase(effectiveSettings);
 }
 
 async function writeNoteToDatabase(note: NoteRecord, persist = true) {
@@ -1375,6 +1456,7 @@ async function updateStoredSettings(payload: SettingsUpdatePayload): Promise<App
     next.storageEncrypted = false;
   }
 
+  const previousPin = activePrivacyPin;
   const storageChanged =
     current.backupHistoryEnabled !== next.backupHistoryEnabled ||
     current.backupHistoryLimit !== next.backupHistoryLimit ||
@@ -1413,6 +1495,9 @@ async function updateStoredSettings(payload: SettingsUpdatePayload): Promise<App
     if (backup) await cleanupStorageReconfigurationBackup(backup).catch(() => undefined);
   }
   activePrivacyPin = next.storageEncrypted || next.privacyPinHash ? nextPin : null;
+  if (!activePrivacyPin || activePrivacyPin !== previousPin) {
+    clearStorageKeyCache();
+  }
   if (!storageChanged) await writeStoredSettings(next);
   if (!next.backupHistoryEnabled) {
     await pruneBackups();
@@ -1441,6 +1526,7 @@ async function purgeBlankNotes() {
        AND title IN ('', '未命名记录')
        AND TRIM(COALESCE(plain_text, '')) = ''
        AND html NOT LIKE '%<img%'
+       AND content_json NOT LIKE '%"image"%'
        AND content_json NOT LIKE '%mathBlock%'
        AND content_json NOT LIKE '%mathInline%'
        AND updated_at < ?`,
@@ -2621,7 +2707,7 @@ function createWindow() {
     show: false,
     title: "随记",
     icon: assetPath("icon.ico"),
-    backgroundColor: "#f7f3ec",
+    backgroundColor: currentTheme === "dark" ? "#1b1d21" : "#f7f3ec",
     titleBarStyle: "hidden",
     titleBarOverlay: titleBarOverlayOptions(currentTheme),
     webPreferences: {
@@ -2670,6 +2756,7 @@ async function lockContentForPrivacy(force = false) {
   if (!force && !settings.lockOnHide) return;
   if (force && isStorageEncryptionEnabled(settings)) {
     await persistNotesDatabase(settings);
+    clearStorageKeyCache();
     activePrivacyPin = null;
     if (notesDb) {
       try {
@@ -3144,8 +3231,9 @@ if (gotTheLock) {
 
   app.whenReady().then(async () => {
     app.setAppUserModelId("com.suiji.desktop");
-    await ensureStorage();
-    const settings = await readSettings();
+    const rawSettings = await prepareStoragePaths();
+    const settings = publicSettings(rawSettings, activePrivacyPin);
+    currentTheme = settings.theme;
     app.setLoginItemSettings({
       openAtLogin: settings.launchAtLogin,
       openAsHidden: settings.startHidden
@@ -3167,6 +3255,27 @@ if (gotTheLock) {
     createTray(settings);
     registerHotkey(settings.hotkey);
     refreshIdleLockMonitor();
+
+    // 渲染进程首屏加载与主进程 SQLite WASM / 增量同步并行推进，加速冷启动
+    if (!isStorageEncryptionEnabled(rawSettings) || activePrivacyPin) {
+      void initializeNotesDatabase(rawSettings).catch((error) => {
+        if (isStorageEncryptionEnabled(rawSettings)) {
+          clearStorageKeyCache();
+          activePrivacyPin = null;
+          if (notesDb) {
+            try {
+              notesDb.close();
+            } catch {
+              // ignore close failure on locked store
+            }
+            notesDb = null;
+          }
+          return;
+        }
+        writeDebugLog(`startup storage init failed: ${String(error)}`);
+      });
+    }
+
     startTaskReminderScheduler();
     startMaintenanceScheduler();
     updaterController.scheduleStartupCheck(settings.autoCheckUpdates);
@@ -3207,6 +3316,7 @@ if (gotTheLock) {
 
   app.on("will-quit", () => {
     updaterController?.dispose();
+    clearStorageKeyCache();
     globalShortcut.unregisterAll();
     if (idleLockTimer) clearInterval(idleLockTimer);
     if (notesDb) {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import {
   Archive,
   ChevronDown,
@@ -84,7 +84,7 @@ const VIEW_MODES: Array<[ViewMode, string, typeof List]> = [
   ["trash", "回收站", Trash2]
 ];
 
-export function Sidebar(props: SidebarProps) {
+export const Sidebar = memo(function Sidebar(props: SidebarProps) {
   const {
     sidebarCollapsed,
     onExpandSidebar,
@@ -512,4 +512,4 @@ export function Sidebar(props: SidebarProps) {
       </footer>
     </aside>
   );
-}
+});

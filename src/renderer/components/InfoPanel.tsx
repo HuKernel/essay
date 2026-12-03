@@ -1,3 +1,4 @@
+import { memo } from "react";
 import {
   CalendarDays,
   FileDown,
@@ -78,7 +79,7 @@ const PAGE_BG_PRESETS: Array<{ id: string | null; css: string; label: string }> 
   { id: "pattern:paper", css: "repeating-linear-gradient(0deg, transparent 0 3px, color-mix(in srgb, var(--line-soft) 34%, transparent) 3px 4px)", label: "纸纹" }
 ];
 
-export function InfoPanel(props: InfoPanelProps) {
+export const InfoPanel = memo(function InfoPanel(props: InfoPanelProps) {
   const { open, readOnly } = props;
 
   return (
@@ -270,4 +271,4 @@ export function InfoPanel(props: InfoPanelProps) {
       </div>
     </aside>
   );
-}
+});
