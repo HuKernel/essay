@@ -17,6 +17,10 @@ type SettingsModalProps = {
   hotkeyStatus: string;
   onHotkeyRecord: (event: React.KeyboardEvent<HTMLInputElement>) => void;
   onHotkeyFocus: () => void;
+  quickNewHotkeyDraft?: string;
+  quickNewHotkeyStatus?: string;
+  onQuickNewHotkeyRecord?: (event: React.KeyboardEvent<HTMLInputElement>) => void;
+  onQuickNewHotkeyFocus?: () => void;
   onSettingsChange: (updater: (current: AppSettings) => AppSettings) => void;
   currentPrivacyPinDraft: string;
   onCurrentPrivacyPinChange: (value: string) => void;
@@ -27,6 +31,8 @@ type SettingsModalProps = {
   dataActionStatus: string;
   storageStats?: StorageStats | null;
   onCleanupOrphanAssets?: () => void;
+  onExportSettings?: () => void;
+  onImportSettings?: () => void;
   onBackupAll: () => void;
   onEncryptedBackup: () => void;
   onRestoreBackup: () => void;
@@ -51,6 +57,10 @@ export function SettingsModal(props: SettingsModalProps) {
     hotkeyStatus,
     onHotkeyRecord,
     onHotkeyFocus,
+    quickNewHotkeyDraft,
+    quickNewHotkeyStatus,
+    onQuickNewHotkeyRecord,
+    onQuickNewHotkeyFocus,
     onSettingsChange,
     currentPrivacyPinDraft,
     onCurrentPrivacyPinChange,
@@ -61,6 +71,8 @@ export function SettingsModal(props: SettingsModalProps) {
     dataActionStatus,
     storageStats,
     onCleanupOrphanAssets,
+    onExportSettings,
+    onImportSettings,
     onBackupAll,
     onEncryptedBackup,
     onRestoreBackup,
@@ -105,6 +117,18 @@ export function SettingsModal(props: SettingsModalProps) {
                 <input value={hotkeyDraft} readOnly onKeyDown={onHotkeyRecord} onFocus={onHotkeyFocus} />
                 {hotkeyStatus ? <small className="setting-hint">{hotkeyStatus}</small> : null}
               </label>
+              {onQuickNewHotkeyRecord ? (
+                <label className="settings-field settings-field-wide">
+                  <span>快速新建快捷键</span>
+                  <input
+                    value={quickNewHotkeyDraft ?? settings?.quickNewHotkey ?? ""}
+                    readOnly
+                    onKeyDown={onQuickNewHotkeyRecord}
+                    onFocus={onQuickNewHotkeyFocus}
+                  />
+                  {quickNewHotkeyStatus ? <small className="setting-hint">{quickNewHotkeyStatus}</small> : null}
+                </label>
+              ) : null}
               <label className="settings-toggle">
                 <div className="settings-toggle-copy">
                   <strong>启动后隐藏到托盘</strong>
@@ -157,6 +181,31 @@ export function SettingsModal(props: SettingsModalProps) {
                   }
                 />
               </label>
+              <label className="settings-toggle">
+                <div className="settings-toggle-copy">
+                  <strong>国内镜像加速更新</strong>
+                  <small>优先通过国内代理节点拉取并下载新版，异常时自动回退 GitHub 直连。</small>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={settings?.updateProxyEnabled ?? true}
+                  onChange={(event) =>
+                    onSettingsChange((current) => ({ ...current, updateProxyEnabled: event.target.checked }))
+                  }
+                />
+              </label>
+              <label className="settings-field settings-field-wide">
+                <span>自定义更新镜像前缀</span>
+                <input
+                  type="url"
+                  value={settings?.customUpdateProxy ?? ""}
+                  placeholder="可选，例如 https://ghfast.top/"
+                  onChange={(event) =>
+                    onSettingsChange((current) => ({ ...current, customUpdateProxy: event.target.value }))
+                  }
+                />
+                <small className="setting-hint">留空则使用内置国内镜像节点；填写 https:// 前缀后会优先使用。</small>
+              </label>
               <label className="settings-field settings-field-wide">
                 <span>主题预设</span>
                 <div className="settings-preset-row" role="group" aria-label="主题预设">
@@ -172,7 +221,9 @@ export function SettingsModal(props: SettingsModalProps) {
                     <button
                       key={id}
                       type="button"
-                      className={(settings?.themePreset ?? "paper") === id ? "settings-preset is-active" : "settings-preset"}
+                      className={
+                        (settings?.themePreset ?? "paper") === id ? "settings-preset is-active" : "settings-preset"
+                      }
                       onClick={() => onSettingsChange((current) => ({ ...current, themePreset: id }))}
                     >
                       <strong>{label}</strong>
@@ -442,6 +493,18 @@ export function SettingsModal(props: SettingsModalProps) {
                     <Folder size={16} />
                     修改目录
                   </button>
+                  {onExportSettings ? (
+                    <button type="button" onClick={onExportSettings}>
+                      <Download size={16} />
+                      导出设置
+                    </button>
+                  ) : null}
+                  {onImportSettings ? (
+                    <button type="button" onClick={onImportSettings}>
+                      <Upload size={16} />
+                      导入设置
+                    </button>
+                  ) : null}
                   {onCleanupOrphanAssets ? (
                     <button
                       type="button"
@@ -457,8 +520,8 @@ export function SettingsModal(props: SettingsModalProps) {
                   <p className="settings-status-text">
                     共 {storageStats.noteCount} 条记录（回收站 {storageStats.trashedCount}） · 附件{" "}
                     {storageStats.attachmentCount} 个（{formatStorageBytes(storageStats.attachmentBytes)}，可清理{" "}
-                    {storageStats.orphanAttachmentCount} 个 / {formatStorageBytes(storageStats.orphanAttachmentBytes)}） ·
-                    历史备份 {storageStats.backupCount} 份（{formatStorageBytes(storageStats.backupBytes)}）
+                    {storageStats.orphanAttachmentCount} 个 / {formatStorageBytes(storageStats.orphanAttachmentBytes)}）
+                    · 历史备份 {storageStats.backupCount} 份（{formatStorageBytes(storageStats.backupBytes)}）
                   </p>
                 ) : null}
                 {dataActionStatus && !settingsSaving ? (
@@ -476,7 +539,13 @@ export function SettingsModal(props: SettingsModalProps) {
                   <h3>版本与升级</h3>
                   <p>从 GitHub Releases 自动检查新版本、显示更新日志并支持应用内升级。</p>
                 </div>
-                <span className={updateState.phase === "available" || updateState.phase === "downloaded" ? "settings-status-pill is-active" : "settings-status-pill"}>
+                <span
+                  className={
+                    updateState.phase === "available" || updateState.phase === "downloaded"
+                      ? "settings-status-pill is-active"
+                      : "settings-status-pill"
+                  }
+                >
                   {updateState.phase === "available" && updateState.latestVersion
                     ? `新版本 v${updateState.latestVersion}`
                     : updateState.phase === "downloaded" && updateState.latestVersion
@@ -489,12 +558,12 @@ export function SettingsModal(props: SettingsModalProps) {
                   {updateState.phase === "checking"
                     ? "正在连接 GitHub 检查最新版本..."
                     : updateState.phase === "downloading"
-                      ? `正在下载 v${updateState.latestVersion ?? ""}（${updateState.progressPercent ?? 0}%）`
+                      ? `正在下载 v${updateState.latestVersion ?? ""}（${updateState.progressPercent ?? 0}%${updateState.activeMirrorLabel ? ` · ${updateState.activeMirrorLabel}` : ""}）`
                       : updateState.phase === "downloaded"
                         ? `新版本 v${updateState.latestVersion ?? ""} 已下载完成，重启应用即可安装。`
                         : updateState.phase === "available"
                           ? updateState.canAutoUpdate
-                            ? `检测到新版本 v${updateState.latestVersion ?? ""}，可直接下载并安装。`
+                            ? `检测到新版本 v${updateState.latestVersion ?? ""}，可直接下载并安装${updateState.activeMirrorLabel ? `（${updateState.activeMirrorLabel}）` : ""}。`
                             : `检测到新版本 v${updateState.latestVersion ?? ""}（当前运行环境需前往 GitHub 手动下载）。`
                           : updateState.phase === "not-available"
                             ? `当前 v${updateState.currentVersion} 已是最新版本。`
@@ -504,10 +573,14 @@ export function SettingsModal(props: SettingsModalProps) {
                 </p>
                 {updateState.phase === "downloading" ? (
                   <div className="update-progress-track" aria-label={`下载进度 ${updateState.progressPercent ?? 0}%`}>
-                    <div className="update-progress-fill" style={{ width: `${Math.max(0, Math.min(100, updateState.progressPercent ?? 0))}%` }} />
+                    <div
+                      className="update-progress-fill"
+                      style={{ width: `${Math.max(0, Math.min(100, updateState.progressPercent ?? 0))}%` }}
+                    />
                   </div>
                 ) : null}
-                {updateState.releaseNotes && (updateState.phase === "available" || updateState.phase === "downloaded") ? (
+                {updateState.releaseNotes &&
+                (updateState.phase === "available" || updateState.phase === "downloaded") ? (
                   <div className="update-banner-notes">{updateState.releaseNotes}</div>
                 ) : null}
                 <div className="settings-update-actions">

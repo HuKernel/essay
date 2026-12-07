@@ -197,7 +197,12 @@ describe("export title and page background", () => {
           { type: "blockGroup", content: [paragraph] },
           { type: "pageLink", attrs: { noteId: "n1", title: "关联笔记" } },
           { type: "blockRef", attrs: { refNoteId: "n1", refTitle: "源笔记", text: "引用摘要" } },
-          { type: "pageBreak" }
+          { type: "pageBreak" },
+          {
+            type: "image",
+            attrs: { src: "https://example.com/a.png", alt: "图A", width: 420, align: "center", caption: "示意图" }
+          },
+          { type: "image", attrs: { src: "https://example.com/b.png", alt: "普通图" } }
         ]
       }
     });
@@ -212,6 +217,8 @@ describe("export title and page background", () => {
     expect(exported).toContain("源笔记");
     expect(exported).toContain("引用摘要");
     expect(exported).toContain('<div data-type="page-break" class="page-break"></div>');
+    expect(exported).toContain('<figure class="image-figure is-align-center"><img src="https://example.com/a.png" alt="图A" width="420"><figcaption>示意图</figcaption></figure>');
+    expect(exported).toContain('<img src="https://example.com/b.png" alt="普通图">');
   });
 
   it("inlineAssetImages reads svg attachments asynchronously with image/svg+xml MIME", async () => {

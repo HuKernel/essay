@@ -1,7 +1,9 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { normalizeCustomProxyPrefix } from "../shared/update.js";
 import type { AppSettings } from "../shared/types.js";
 
 export const DEFAULT_HOTKEY = "CommandOrControl+Alt+J";
+export const DEFAULT_QUICK_NEW_HOTKEY = "CommandOrControl+Alt+B";
 export const MAX_TEXT_FIELD_LENGTH = 500_000;
 export const MAX_PIN_LENGTH = 128;
 export const DEFAULT_BACKUP_HISTORY_LIMIT = 80;
@@ -89,6 +91,9 @@ export const DEFAULT_SETTINGS: StoredSettings = {
   lineHeight: 1.8,
   trashRetentionDays: 30,
   autoCheckUpdates: true,
+  updateProxyEnabled: true,
+  quickNewHotkey: DEFAULT_QUICK_NEW_HOTKEY,
+  customUpdateProxy: "",
   privacyPinHash: null,
   privacyPinSalt: null,
   privacyPinKdf: null
@@ -152,6 +157,9 @@ export function publicSettings(settings: StoredSettings, activePrivacyPin: strin
     lineHeight: settings.lineHeight,
     trashRetentionDays: settings.trashRetentionDays,
     autoCheckUpdates: settings.autoCheckUpdates !== false,
+    updateProxyEnabled: settings.updateProxyEnabled !== false,
+    quickNewHotkey: settings.quickNewHotkey || DEFAULT_QUICK_NEW_HOTKEY,
+    customUpdateProxy: settings.customUpdateProxy || "",
     hasPrivacyPin: Boolean(settings.privacyPinHash && settings.privacyPinSalt)
   };
 }
@@ -210,6 +218,9 @@ export function sanitizeStoredSettings(raw: Partial<StoredSettings>): StoredSett
       ? Math.min(Math.max(Math.round(Number(raw.trashRetentionDays)), 0), 365)
       : 30,
     autoCheckUpdates: raw.autoCheckUpdates !== false,
+    updateProxyEnabled: raw.updateProxyEnabled !== false,
+    quickNewHotkey: coerceString(raw.quickNewHotkey, DEFAULT_QUICK_NEW_HOTKEY, 120).trim() || DEFAULT_QUICK_NEW_HOTKEY,
+    customUpdateProxy: normalizeCustomProxyPrefix(raw.customUpdateProxy),
     privacyPinHash: typeof raw.privacyPinHash === "string" ? raw.privacyPinHash : null,
     privacyPinSalt: typeof raw.privacyPinSalt === "string" ? raw.privacyPinSalt : null,
     privacyPinKdf: raw.privacyPinKdf ? normalizeScryptKdfParams(raw.privacyPinKdf, LEGACY_PIN_KDF_PARAMS) : null

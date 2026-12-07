@@ -38,6 +38,7 @@ import {
 } from "./storage-reconfiguration.js";
 import {
   DEFAULT_HOTKEY,
+  DEFAULT_QUICK_NEW_HOTKEY,
   DEFAULT_SETTINGS,
   DEFAULT_BACKUP_HISTORY_LIMIT,
   MAX_BACKUP_HISTORY_LIMIT,
@@ -71,11 +72,14 @@ import { upgradeCollapsibleContent } from "../shared/content-upgrade.js";
 import { parseEncryptedExportBundle } from "../shared/encrypted-export.js";
 import { ASSET_URL_PREFIX, collectAssetFileNames } from "../shared/note-assets.js";
 import { extractLinkedNoteIds } from "../shared/note-links.js";
+import { removeNoteMetadata, type NoteMetadataKind } from "../shared/note-metadata.js";
+import { extractIndexedTaskItems } from "../shared/note-tasks.js";
+import { normalizeCustomProxyPrefix } from "../shared/update.js";
 import {
   buildFtsQuery,
   escapeSqlLike,
   extractMatchSnippet,
-  needsSubstringFallback,
+  needsTrigramFallback,
   splitSearchTokens,
   type NoteSearchHit
 } from "../shared/search.js";
@@ -91,6 +95,7 @@ import type {
   EncryptedExportImportOptions,
   EncryptedExportImportResult,
   ExportPayload,
+  ExternalFileConflict,
   NoteRecord,
   NotesBackup,
   NoteSummary,
@@ -107,7 +112,7 @@ const EDIT_BACKUP_INTERVAL_MS = 5 * 60 * 1000;
 const ENCRYPTED_NOTE_EXPORT_EXTENSION = "suiji-note";
 const ENCRYPTED_BATCH_EXPORT_EXTENSION = "suiji-export";
 const ALLOWED_EXPORT_FORMATS = new Set(["html", "json", "txt", "md", "pdf"]);
-const ALLOWED_BATCH_EXPORT_FORMATS = new Set(["html", "json", "txt", "md"]);
+const ALLOWED_BATCH_EXPORT_FORMATS = new Set(["html", "json", "txt", "md", "pdf"]);
 const ALLOWED_EXTERNAL_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
 const DB_FLUSH_DELAY_MS = 900;
 const DB_FLUSH_MAX_DELAY_MS = 5 * 1000;
@@ -126,6 +131,9 @@ const DEBUG_PORT = process.env.SUIJI_DEBUG_PORT || "";
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let updaterController: ReturnType<typeof createUpdaterController> | null = null;
+let currentUpdateProxyEnabled = true;
+let currentCustomUpdateProxy = "";
+let currentQuickNewHotkey = DEFAULT_QUICK_NEW_HOTKEY;
 let isQuitting = false;
 let isFlushingBeforeQuit = false;
 let dataRootDir = "";
@@ -171,13 +179,26 @@ function assetUrlForFileName(fileName: string) {
   return `${ASSET_URL_PREFIX}${fileName}`;
 }
 
+function resolveAssetFilePath(rawUrlOrSrc: string): { fileName: string; filePath: string } | null {
+  if (typeof rawUrlOrSrc !== "string" || !rawUrlOrSrc.startsWith(ASSET_URL_PREFIX)) return null;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rawUrlOrSrc.slice(ASSET_URL_PREFIX.length));
+  } catch {
+    return null;
+  }
+  const fileName = path.basename(decoded);
+  if (!fileName || fileName !== decoded) return null;
+  return { fileName, filePath: path.join(attachmentsDir, fileName) };
+}
+
 function registerAssetProtocol() {
   protocol.handle(ASSET_PROTOCOL, (request) => {
-    const fileName = path.basename(decodeURIComponent(request.url.slice(ASSET_URL_PREFIX.length)));
-    if (!fileName || fileName !== request.url.slice(ASSET_URL_PREFIX.length)) {
+    const resolved = resolveAssetFilePath(request.url);
+    if (!resolved) {
       return new Response(null, { status: 403 });
     }
-    return net.fetch(pathToFileURL(path.join(attachmentsDir, fileName)).toString());
+    return net.fetch(pathToFileURL(resolved.filePath).toString());
   });
 }
 
@@ -614,6 +635,9 @@ function sanitizeSettingsPayload(raw: unknown): SettingsUpdatePayload {
       ? Math.min(Math.max(Math.round(Number(payload.trashRetentionDays)), 0), 365)
       : 30,
     autoCheckUpdates: payload.autoCheckUpdates !== false,
+    updateProxyEnabled: payload.updateProxyEnabled !== false,
+    quickNewHotkey: coerceString(payload.quickNewHotkey, DEFAULT_QUICK_NEW_HOTKEY, 120).trim() || DEFAULT_QUICK_NEW_HOTKEY,
+    customUpdateProxy: normalizeCustomProxyPrefix(payload.customUpdateProxy),
     currentPrivacyPin:
       typeof payload.currentPrivacyPin === "string" ? payload.currentPrivacyPin.slice(0, MAX_PIN_LENGTH) : undefined,
     privacyPin: typeof payload.privacyPin === "string" ? payload.privacyPin.slice(0, MAX_PIN_LENGTH) : undefined,
@@ -693,8 +717,32 @@ function sanitizeBatchExportRequest(raw: unknown): BatchExportRequest {
   };
 }
 
-async function buildPdfExport(note: NoteRecord): Promise<Uint8Array> {
-  const window = new BrowserWindow({
+async function renderNotePdfWithWindow(
+  pdfWindow: BrowserWindow,
+  note: NoteRecord,
+  assetCache = new Map<string, string>()
+): Promise<Uint8Array> {
+  const html = buildHtmlExport({ ...note, content: await inlineAssetImages(note.content, attachmentsDir, assetCache) });
+  await pdfWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+  await pdfWindow.webContents.executeJavaScript(
+    "document.fonts && document.fonts.ready ? document.fonts.ready.then(() => true) : Promise.resolve(true)",
+    true
+  );
+  return await pdfWindow.webContents.printToPDF({
+    printBackground: true,
+    preferCSSPageSize: true,
+    pageSize: "A4",
+    margins: {
+      top: 0,
+      bottom: 0,
+      left: 0,
+      right: 0
+    }
+  });
+}
+
+function createHiddenPdfWindow() {
+  return new BrowserWindow({
     show: false,
     width: 960,
     height: 1280,
@@ -706,25 +754,12 @@ async function buildPdfExport(note: NoteRecord): Promise<Uint8Array> {
       backgroundThrottling: false
     }
   });
+}
 
+async function buildPdfExport(note: NoteRecord): Promise<Uint8Array> {
+  const window = createHiddenPdfWindow();
   try {
-    const html = buildHtmlExport({ ...note, content: await inlineAssetImages(note.content, attachmentsDir) });
-    await window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
-    await window.webContents.executeJavaScript(
-      "document.fonts && document.fonts.ready ? document.fonts.ready.then(() => true) : Promise.resolve(true)",
-      true
-    );
-    return await window.webContents.printToPDF({
-      printBackground: true,
-      preferCSSPageSize: true,
-      pageSize: "A4",
-      margins: {
-        top: 0,
-        bottom: 0,
-        left: 0,
-        right: 0
-      }
-    });
+    return await renderNotePdfWithWindow(window, note);
   } finally {
     if (!window.isDestroyed()) {
       window.destroy();
@@ -898,21 +933,53 @@ function upsertNoteMeta(note: NoteRecord) {
   );
 }
 
+const notifiedExternalConflicts = new Set<string>();
+
 /** 右键/双击打开同一文件时复用已导入的笔记，不再重复建条 */
-function setNoteFilePath(id: string, filePath: string) {
+function setNoteFilePath(id: string, filePath: string, fileMtimeMs = 0) {
   dbExec(
-    `INSERT INTO note_meta (id, parent_id, file_path) VALUES (?, NULL, ?)
-     ON CONFLICT(id) DO UPDATE SET file_path = excluded.file_path`,
-    [id, filePath]
+    `INSERT INTO note_meta (id, parent_id, file_path, file_mtime_ms) VALUES (?, NULL, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET file_path = excluded.file_path, file_mtime_ms = excluded.file_mtime_ms`,
+    [id, filePath, fileMtimeMs > 0 ? fileMtimeMs : null]
   );
 }
 
-/** 从文件导入的笔记：保存时把 markdown 同步写回原文件，避免换个方式打开时回退到旧快照 */
-async function writeBackNoteFile(id: string, content: NoteRecord["content"]) {
-  const filePath = dbRows<{ file_path: string }>("SELECT file_path FROM note_meta WHERE id = ?", [id])[0]?.file_path;
+/** 从文件导入的笔记：保存时把 markdown 同步写回原文件；若外部已被其他程序修改则提示冲突而不盲目覆盖 */
+async function writeBackNoteFile(
+  id: string,
+  title: string,
+  content: NoteRecord["content"],
+  forceOverwrite = false
+) {
+  const row = dbRows<{ file_path: string | null; file_mtime_ms: number | null }>(
+    "SELECT file_path, file_mtime_ms FROM note_meta WHERE id = ?",
+    [id]
+  )[0];
+  const filePath = row?.file_path;
   if (!filePath) return;
   try {
+    if (!forceOverwrite && typeof row.file_mtime_ms === "number" && row.file_mtime_ms > 0) {
+      const diskStat = await fs.stat(filePath).catch(() => null);
+      if (diskStat && diskStat.mtimeMs > row.file_mtime_ms + 500) {
+        const conflictKey = `${id}:${Math.round(diskStat.mtimeMs)}`;
+        if (!notifiedExternalConflicts.has(conflictKey)) {
+          notifiedExternalConflicts.add(conflictKey);
+          mainWindow?.webContents.send("notes:external-conflict", {
+            noteId: id,
+            noteTitle: title || "未命名记录",
+            filePath
+          } satisfies ExternalFileConflict);
+        }
+        writeDebugLog(`write-back skipped due to external modification file=${filePath}`);
+        return;
+      }
+    }
     await atomicWriteFile(filePath, toMarkdown(await inlineAssetImages(content, attachmentsDir)));
+    const nextStat = await fs.stat(filePath).catch(() => null);
+    if (nextStat) {
+      dbExec("UPDATE note_meta SET file_mtime_ms = ? WHERE id = ?", [nextStat.mtimeMs, id]);
+      notesDbDirty = true;
+    }
   } catch (error) {
     writeDebugLog(`write-back failed: ${String(error)} file=${filePath}`);
   }
@@ -1026,12 +1093,14 @@ function ensureNotesSchema() {
       excerpt,
       tags,
       folder,
-      plain_text
+      plain_text,
+      tokenize='trigram'
     );
     CREATE TABLE IF NOT EXISTS note_meta (
       id TEXT PRIMARY KEY,
       parent_id TEXT,
       file_path TEXT,
+      file_mtime_ms REAL,
       body_font TEXT,
       cover_asset TEXT,
       page_bg TEXT
@@ -1042,14 +1111,32 @@ function ensureNotesSchema() {
       PRIMARY KEY (source_id, target_id)
     );
     CREATE INDEX IF NOT EXISTS idx_note_links_target_id ON note_links(target_id);
+    CREATE TABLE IF NOT EXISTS note_tasks (
+      note_id TEXT NOT NULL,
+      task_index INTEGER NOT NULL,
+      text TEXT NOT NULL,
+      checked INTEGER NOT NULL,
+      due_date TEXT,
+      scheduled_date TEXT,
+      remind_at TEXT,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (note_id, task_index)
+    );
+    CREATE INDEX IF NOT EXISTS idx_note_tasks_due ON note_tasks(checked, due_date);
+    CREATE INDEX IF NOT EXISTS idx_note_tasks_remind ON note_tasks(checked, remind_at);
     CREATE TABLE IF NOT EXISTS db_meta (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
   `);
-  // 旧库的 note_meta 没有 file_path 列，补上（已存在则忽略）
+  // 旧库的 note_meta 没有 file_path / file_mtime_ms 等列，补上（已存在则忽略）
   try {
     dbExec("ALTER TABLE note_meta ADD COLUMN file_path TEXT");
+  } catch {
+    // column already exists
+  }
+  try {
+    dbExec("ALTER TABLE note_meta ADD COLUMN file_mtime_ms REAL");
   } catch {
     // column already exists
   }
@@ -1105,6 +1192,7 @@ function upsertNoteInDatabase(note: NoteRecord) {
     note.plainText
   ]);
   syncNoteLinksInDatabase(note.id, note.content);
+  syncNoteTasksInDatabase(note.id, note.content, note.updatedAt);
 }
 
 function syncNoteLinksInDatabase(sourceId: string, content: NoteRecord["content"] | undefined) {
@@ -1114,11 +1202,107 @@ function syncNoteLinksInDatabase(sourceId: string, content: NoteRecord["content"
   }
 }
 
+function syncNoteTasksInDatabase(noteId: string, content: NoteRecord["content"] | undefined, updatedAt: string) {
+  dbExec("DELETE FROM note_tasks WHERE note_id = ?", [noteId]);
+  for (const item of extractIndexedTaskItems(content)) {
+    dbExec(
+      `INSERT INTO note_tasks (note_id, task_index, text, checked, due_date, scheduled_date, remind_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [noteId, item.taskIndex, item.text, item.checked ? 1 : 0, item.dueDate, item.scheduledDate, item.remindAt, updatedAt]
+    );
+  }
+}
+
 function deleteNoteFromDatabase(id: string) {
   dbExec("DELETE FROM notes_fts WHERE id = ?", [id]);
   dbExec("DELETE FROM note_meta WHERE id = ?", [id]);
   dbExec("DELETE FROM note_links WHERE source_id = ? OR target_id = ?", [id, id]);
+  dbExec("DELETE FROM note_tasks WHERE note_id = ?", [id]);
   dbExec("DELETE FROM notes WHERE id = ?", [id]);
+}
+
+function migrateNotesFtsIfNeeded() {
+  const flag = dbRows<{ value: string }>("SELECT value FROM db_meta WHERE key = 'notes_fts_v2_trigram'");
+  if (flag[0]?.value === "1") return;
+  const rows = dbRows<{
+    id: string;
+    title: string;
+    excerpt: string;
+    tags_json: string;
+    folder: string;
+    plain_text: string;
+  }>("SELECT id, title, excerpt, tags_json, folder, plain_text FROM notes");
+  dbExec("BEGIN");
+  try {
+    dbExec("DROP TABLE IF EXISTS notes_fts");
+    dbExec(`
+      CREATE VIRTUAL TABLE notes_fts USING fts5(
+        id UNINDEXED,
+        title,
+        excerpt,
+        tags,
+        folder,
+        plain_text,
+        tokenize='trigram'
+      )
+    `);
+    for (const row of rows) {
+      let tagsText = "";
+      try {
+        const tags = JSON.parse(row.tags_json || "[]");
+        if (Array.isArray(tags)) tagsText = tags.join(" ");
+      } catch {
+        tagsText = "";
+      }
+      dbExec("INSERT INTO notes_fts(id, title, excerpt, tags, folder, plain_text) VALUES (?, ?, ?, ?, ?, ?)", [
+        row.id,
+        row.title,
+        row.excerpt,
+        tagsText,
+        row.folder,
+        row.plain_text
+      ]);
+    }
+    dbExec("INSERT OR REPLACE INTO db_meta(key, value) VALUES ('notes_fts_v2_trigram', '1')");
+    dbExec("COMMIT");
+    notesDbDirty = true;
+  } catch (error) {
+    try {
+      dbExec("ROLLBACK");
+    } catch {
+      // ignore rollback error
+    }
+    throw error;
+  }
+}
+
+function backfillNoteTasksIfNeeded() {
+  const flag = dbRows<{ value: string }>("SELECT value FROM db_meta WHERE key = 'note_tasks_v1'");
+  if (flag[0]?.value === "1") return;
+  const rows = dbRows<{ id: string; content_json: string; updated_at: string }>(
+    "SELECT id, content_json, updated_at FROM notes"
+  );
+  dbExec("BEGIN");
+  try {
+    for (const row of rows) {
+      try {
+        const parsed = JSON.parse(row.content_json) as NoteRecord["content"];
+        syncNoteTasksInDatabase(row.id, parsed, row.updated_at);
+      } catch {
+        dbExec("DELETE FROM note_tasks WHERE note_id = ?", [row.id]);
+      }
+    }
+    dbExec("INSERT OR REPLACE INTO db_meta(key, value) VALUES ('note_tasks_v1', '1')");
+    dbExec("COMMIT");
+    notesDbDirty = true;
+  } catch (error) {
+    try {
+      dbExec("ROLLBACK");
+    } catch {
+      // ignore rollback error
+    }
+    throw error;
+  }
 }
 
 function backfillNoteLinksIfNeeded() {
@@ -1282,8 +1466,10 @@ async function initializeNotesDatabase(settings?: StoredSettings) {
     notesDb = new sqlite3.oo1.DB(databaseVirtualPath, "c");
     sqlite3.capi.sqlite3_trace_v2(notesDb.pointer, 0, 0, 0);
     ensureNotesSchema();
+    migrateNotesFtsIfNeeded();
     const jsonChanged = await syncJsonNotesToDatabase(loadedExistingDb ? dbMtimeMs : 0);
     backfillNoteLinksIfNeeded();
+    backfillNoteTasksIfNeeded();
     if (!loadedExistingDb) {
       notesDbDirty = true;
     }
@@ -1433,7 +1619,11 @@ async function updateStoredSettings(payload: SettingsUpdatePayload): Promise<App
     lineWidth: payload.lineWidth,
     lineWidthAuto: payload.lineWidthAuto,
     lineHeight: payload.lineHeight,
-    trashRetentionDays: payload.trashRetentionDays ?? current.trashRetentionDays
+    trashRetentionDays: payload.trashRetentionDays ?? current.trashRetentionDays,
+    autoCheckUpdates: payload.autoCheckUpdates !== false,
+    updateProxyEnabled: payload.updateProxyEnabled !== false,
+    quickNewHotkey: payload.quickNewHotkey || DEFAULT_QUICK_NEW_HOTKEY,
+    customUpdateProxy: payload.customUpdateProxy ?? ""
   };
 
   if (payload.clearPrivacyPin) {
@@ -1573,70 +1763,33 @@ async function listActiveNotes(): Promise<NoteRecord[]> {
   return queryNotes("WHERE trashed_at IS NULL");
 }
 
-/** 任务提醒只需解析包含 taskItem 的少数笔记；避免 60s 调度器全量反序列化正文。 */
+/** 仅查询包含未完成 taskItem 的笔记（通过 note_tasks 索引表），避免全表扫描与无效反序列化 */
 async function listTaskCandidateNotes(): Promise<NoteRecord[]> {
   await ensureNotesDatabaseReady();
   const metaMap = loadAllNoteMeta();
   return dbRows<NoteDbRow>(
-    `SELECT
-      id, title, excerpt, tags_json, folder, favorite_at, archived_at, trashed_at,
-      pinned_at, content_json, html, plain_text, created_at, updated_at
-    FROM notes
-    WHERE trashed_at IS NULL
-      AND content_json LIKE ?`,
-    ['%"taskItem"%']
+    `SELECT DISTINCT
+      n.id, n.title, n.excerpt, n.tags_json, n.folder, n.favorite_at, n.archived_at, n.trashed_at,
+      n.pinned_at, n.content_json, n.html, n.plain_text, n.created_at, n.updated_at
+    FROM notes n
+    INNER JOIN note_tasks t ON t.note_id = n.id
+    WHERE n.trashed_at IS NULL
+      AND t.checked = 0`
   ).map((row) => applyNoteMeta(noteFromDbRow(row), metaMap.get(row.id)));
 }
 
 /** 已提醒过的任务键（noteId + 文本 + 时间），本次会话内去重 */
 const notifiedTaskKeys = new Set<string>();
 
-type DueTaskReminder = { noteId: string; noteTitle: string; text: string; body: string; key: string };
+type DueTaskRow = {
+  note_id: string;
+  note_title: string;
+  text: string;
+  due_date: string | null;
+  remind_at: string | null;
+};
 
-function collectDueTasksForReminder(notes: NoteRecord[]): DueTaskReminder[] {
-  const now = new Date();
-  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-  const nowMs = now.getTime();
-  const items: DueTaskReminder[] = [];
-  const textOf = (node: unknown): string => {
-    if (!node || typeof node !== "object") return "";
-    const current = node as { type?: string; text?: string; content?: unknown[] };
-    if (current.type === "text") return typeof current.text === "string" ? current.text : "";
-    return (current.content ?? []).map(textOf).join("");
-  };
-  const walk = (note: NoteRecord, node: unknown) => {
-    if (!node || typeof node !== "object") return;
-    const current = node as { type?: string; attrs?: Record<string, unknown>; content?: unknown[] };
-    if (current.type === "taskItem") {
-      const due = typeof current.attrs?.dueDate === "string" ? current.attrs.dueDate : null;
-      const remindAt = typeof current.attrs?.remindAt === "string" ? current.attrs.remindAt : null;
-      const checked = Boolean(current.attrs?.checked);
-      const remindDue = remindAt !== null && Date.parse(remindAt) <= nowMs;
-      const dateDue = due !== null && due <= today;
-      if ((remindDue || dateDue) && !checked) {
-        const text = textOf(current).trim().slice(0, 60);
-        if (text) {
-          if (remindDue) {
-            const key = `${note.id}|${text}|${remindAt}`;
-            if (!notifiedTaskKeys.has(key)) items.push({ noteId: note.id, noteTitle: note.title || "未命名记录", text, body: `提醒：${text}（${note.title || "未命名记录"}）`, key });
-          } else {
-            const key = `${note.id}|${text}|${due}`;
-            if (!notifiedTaskKeys.has(key)) items.push({ noteId: note.id, noteTitle: note.title || "未命名记录", text, body: `任务到期：${text}（${note.title || "未命名记录"}）`, key });
-          }
-        }
-      }
-    }
-    (current.content ?? []).forEach((child) => walk(note, child));
-  };
-  for (const note of notes) {
-    if (note.trashedAt) continue;
-    walk(note, note.content ?? {});
-  }
-  return items;
-}
-
-/** 周期维护：空占位清理 + 回收站过期清理 + 备份滚动修剪（7 天窗口）。应用常驻托盘很少重启，
- *  仅在启动时清一次等于基本不生效，因此每 6 小时再跑一轮 */
+/** 周期维护：空占位清理 + 回收站过期清理 + 备份滚动修剪（7 天窗口）。延迟数秒首跑以免争抢冷启动 IO */
 function startMaintenanceScheduler() {
   async function run() {
     await purgeBlankNotes().catch(() => undefined);
@@ -1644,30 +1797,53 @@ function startMaintenanceScheduler() {
     await pruneBackups().catch(() => undefined);
   }
 
-  void run();
-  setInterval(() => void run(), 6 * 60 * 60_000);
+  setTimeout(() => void run(), 5000).unref();
+  setInterval(() => void run(), 6 * 60 * 60_000).unref();
 }
 
-/** 周期扫描到期任务并弹系统通知（点击跳转到任务块） */
+/** 周期扫描到期任务并弹系统通知（直接命中 note_tasks 索引表，不再每分钟遍历所有 AST） */
 function startTaskReminderScheduler() {
   async function run() {
     try {
       await ensureNotesDatabaseReady();
-      const notes = await listTaskCandidateNotes();
-      const due = collectDueTasksForReminder(notes);
-      if (due.length === 0) return;
-      for (const task of due.slice(0, 5)) {
-        notifiedTaskKeys.add(task.key);
+      const now = new Date();
+      const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+      const nowIso = now.toISOString();
+      const dueRows = dbRows<DueTaskRow>(
+        `SELECT t.note_id, n.title AS note_title, t.text, t.due_date, t.remind_at
+         FROM note_tasks t
+         INNER JOIN notes n ON n.id = t.note_id
+         WHERE n.trashed_at IS NULL
+           AND t.checked = 0
+           AND t.text != ''
+           AND ((t.remind_at IS NOT NULL AND t.remind_at <= ?) OR (t.due_date IS NOT NULL AND t.due_date <= ?))
+         ORDER BY t.updated_at DESC
+         LIMIT 20`,
+        [nowIso, today]
+      );
+      let shownCount = 0;
+      for (const row of dueRows) {
+        if (shownCount >= 5) break;
+        const text = row.text.trim().slice(0, 60);
+        if (!text) continue;
+        const noteTitle = row.note_title || "未命名记录";
+        const isRemindDue = Boolean(row.remind_at && row.remind_at <= nowIso);
+        const keyStamp = isRemindDue ? row.remind_at : row.due_date;
+        const key = `${row.note_id}|${text}|${keyStamp}`;
+        if (notifiedTaskKeys.has(key)) continue;
+        notifiedTaskKeys.add(key);
+        shownCount += 1;
+        const body = isRemindDue ? `提醒：${text}（${noteTitle}）` : `任务到期：${text}（${noteTitle}）`;
         const notification = new Notification({
           title: "随记 · 任务提醒",
-          body: task.body,
+          body,
           icon: path.join(__dirname, "../build/icon.ico")
         });
         notification.on("click", () => {
           if (mainWindow?.isMinimized() || !mainWindow?.isVisible()) {
             mainWindow?.show();
           }
-          mainWindow?.webContents.send("task:open-due", { noteId: task.noteId, text: task.text });
+          mainWindow?.webContents.send("task:open-due", { noteId: row.note_id, text });
         });
         notification.show();
       }
@@ -1733,22 +1909,25 @@ async function searchNoteHits(rawQuery: string): Promise<NoteSearchHit[]> {
   const ftsQuery = buildFtsQuery(query);
   if (!ftsQuery) return [];
 
+  const needsFallback = needsTrigramFallback(query);
   const hits = new Map<string, string>();
-  try {
-    const ftsRows = dbRows<{ id: string; snippet: string }>(
-      "SELECT id, snippet(notes_fts, 5, '', '', '…', 18) AS snippet FROM notes_fts WHERE notes_fts MATCH ? ORDER BY bm25(notes_fts) LIMIT 1000",
-      [ftsQuery]
-    );
-    for (const row of ftsRows) {
-      hits.set(row.id, (row.snippet ?? "").replace(/\s+/g, " ").trim());
+  if (!needsFallback) {
+    try {
+      const ftsRows = dbRows<{ id: string; snippet: string }>(
+        "SELECT id, snippet(notes_fts, 5, '', '', '…', 18) AS snippet FROM notes_fts WHERE notes_fts MATCH ? ORDER BY bm25(notes_fts) LIMIT 1000",
+        [ftsQuery]
+      );
+      for (const row of ftsRows) {
+        hits.set(row.id, (row.snippet ?? "").replace(/\s+/g, " ").trim());
+      }
+    } catch {
+      // FTS 查询语法异常时仍允许后续 LIKE 兜底继续工作
     }
-  } catch {
-    // FTS 查询语法异常时仍允许后续 LIKE 兜底继续工作
   }
 
-  // FTS5 unicode61 对中文长词组切分较粗，补充 LIKE 子串检索并用 extractMatchSnippet 补全命中摘要
+  // FTS5 trigram 索引原生覆盖 >=3 字符中文与英文子串；仅在含 <3 字符短词或 FTS 未命中时才走 LIKE 兜底
   const tokens = splitSearchTokens(query);
-  if (tokens.length > 0 && (needsSubstringFallback(query) || hits.size === 0)) {
+  if (tokens.length > 0 && (needsFallback || hits.size === 0)) {
     try {
       const clauses = tokens.map(
         () => "(title LIKE ? ESCAPE '\\' OR excerpt LIKE ? ESCAPE '\\' OR tags_json LIKE ? ESCAPE '\\' OR folder LIKE ? ESCAPE '\\' OR plain_text LIKE ? ESCAPE '\\')"
@@ -1825,7 +2004,8 @@ async function exportAllNotesBackup(options?: BackupExportOptions) {
   if (encrypted && verifiedPin) {
     await writeEncryptedBackupExport(result.filePath, backup, verifiedPin);
   } else {
-    await atomicWriteFile(result.filePath, JSON.stringify(backup, null, 2));
+    // 大型带图备份跳过缩进空白，降低峰值内存与序列化开销
+    await atomicWriteFile(result.filePath, JSON.stringify(backup));
   }
   return result.filePath;
 }
@@ -2000,9 +2180,9 @@ async function saveNote(rawNote: NoteRecord): Promise<NoteRecord> {
   upsertNoteInDatabase(normalized);
   upsertNoteMeta(normalized);
   notesDbDirty = true;
-  const latest = await finalizeNoteWrite(normalized.id);
+  const latest = await finalizeNoteWrite(normalized.id, normalized);
   scheduleNotesDatabasePersist();
-  await writeBackNoteFile(normalized.id, normalized.content);
+  await writeBackNoteFile(normalized.id, normalized.title, normalized.content);
   return latest;
 }
 
@@ -2021,8 +2201,8 @@ async function readNote(id: string): Promise<NoteRecord> {
   return applyNoteMeta(noteFromDbRow(row), loadNoteMeta(id));
 }
 
-async function finalizeNoteWrite(id: string): Promise<NoteRecord> {
-  const latest = await readNote(id);
+async function finalizeNoteWrite(id: string, preloadedNote?: NoteRecord): Promise<NoteRecord> {
+  const latest = preloadedNote ? applyNoteMeta(preloadedNote, loadNoteMeta(id)) : await readNote(id);
   await writeNoteShadowFile(latest);
   return latest;
 }
@@ -2157,20 +2337,100 @@ let pendingOpenFiles = importablePathsFromArgv(process.argv);
 async function importMarkdownFile(filePath: string): Promise<NoteRecord> {
   const resolved = path.resolve(filePath);
   const existingId = dbRows<{ id: string }>("SELECT id FROM note_meta WHERE file_path = ?", [resolved])[0]?.id;
-  const raw = await fs.readFile(resolved, "utf8");
+  const [raw, stat] = await Promise.all([fs.readFile(resolved, "utf8"), fs.stat(resolved).catch(() => null)]);
+  const mtimeMs = stat?.mtimeMs ?? 0;
   const fallbackTitle = path.basename(resolved, path.extname(resolved));
   if (existingId) {
     // 关联记录已被删除时重新导入
     const existing = await readNote(existingId).catch(() => null);
     if (existing) {
+      setNoteFilePath(existing.id, resolved, mtimeMs);
+      notesDbDirty = true;
       const currentMarkdown = toMarkdown(await inlineAssetImages(existing.content, attachmentsDir));
       const update = buildImportedMarkdownUpdate(existing, raw, fallbackTitle, currentMarkdown);
       return update ? await saveNote(update) : existing;
     }
   }
   const note = await createNoteFromContent(importedMarkdownTitle(raw, fallbackTitle), raw, markdownToDoc(raw));
-  setNoteFilePath(note.id, resolved);
+  setNoteFilePath(note.id, resolved, mtimeMs);
+  notesDbDirty = true;
+  scheduleNotesDatabasePersist();
   return note;
+}
+
+async function resolveExternalFileConflict(id: string, action: "reload" | "overwrite"): Promise<NoteRecord | null> {
+  await ensureNotesDatabaseReady();
+  assertNoteId(id);
+  const existing = await readNote(id).catch(() => null);
+  const metaRow = dbRows<{ file_path: string | null }>("SELECT file_path FROM note_meta WHERE id = ?", [id])[0];
+  const filePath = metaRow?.file_path;
+  if (!existing || !filePath) return existing;
+
+  if (action === "overwrite") {
+    await writeBackNoteFile(id, existing.title, existing.content, true);
+    return existing;
+  }
+
+  const [raw, stat] = await Promise.all([fs.readFile(filePath, "utf8"), fs.stat(filePath).catch(() => null)]);
+  const fallbackTitle = path.basename(filePath, path.extname(filePath));
+  setNoteFilePath(id, filePath, stat?.mtimeMs ?? 0);
+  const currentMarkdown = toMarkdown(await inlineAssetImages(existing.content, attachmentsDir));
+  const update = buildImportedMarkdownUpdate(existing, raw, fallbackTitle, currentMarkdown);
+  if (!update) {
+    scheduleNotesDatabasePersist();
+    return existing;
+  }
+  const normalized = normalizeNote({
+    ...update,
+    title: update.title.trim() || update.plainText.trim().split(/\r?\n/)[0] || fallbackTitle,
+    excerpt: update.plainText.trim().replace(/\s+/g, " ").slice(0, 120),
+    updatedAt: new Date().toISOString()
+  });
+  await backupExistingNote(id, "external-reload");
+  upsertNoteInDatabase(normalized);
+  upsertNoteMeta(normalized);
+  notesDbDirty = true;
+  const latest = await finalizeNoteWrite(id, normalized);
+  scheduleNotesDatabasePersist();
+  return latest;
+}
+
+async function removeMetadataInDatabase(kind: NoteMetadataKind, rawValue: unknown): Promise<number> {
+  const value = coerceString(rawValue, "", 100).trim();
+  if (!value) return 0;
+  await ensureNotesDatabaseReady();
+  const candidates =
+    kind === "tag"
+      ? await queryNotes("WHERE tags_json LIKE ? ESCAPE '\\'", [`%${escapeSqlLike(value)}%`])
+      : await queryNotes("WHERE folder = ?", [value]);
+  const updatedNotes: NoteRecord[] = [];
+  const now = new Date().toISOString();
+
+  dbExec("BEGIN");
+  try {
+    for (const note of candidates) {
+      const hasTarget = kind === "tag" ? note.tags.includes(value) : note.folder === value;
+      if (!hasTarget) continue;
+      const next = normalizeNote({ ...removeNoteMetadata(note, kind, value), updatedAt: now });
+      upsertNoteInDatabase(next);
+      updatedNotes.push(next);
+    }
+    dbExec("COMMIT");
+  } catch (error) {
+    try {
+      dbExec("ROLLBACK");
+    } catch {
+      // ignore rollback failure
+    }
+    throw error;
+  }
+
+  if (updatedNotes.length > 0) {
+    notesDbDirty = true;
+    await Promise.all(updatedNotes.map((note) => writeNoteShadowFile(note)));
+    scheduleNotesDatabasePersist();
+  }
+  return updatedNotes.length;
 }
 
 async function importMarkdownNotes(): Promise<NoteRecord[]> {
@@ -2281,10 +2541,26 @@ async function batchExportNotes(
   if (result.canceled || result.filePaths.length === 0) return null;
 
   const directory = result.filePaths[0];
-  for (const note of notes) {
-    const filePath = await uniqueExportPath(directory, safeExportName(note.title, payload.format));
-    const exportNote = { ...note, content: await inlineAssetImages(note.content, attachmentsDir) };
-    await atomicWriteFile(filePath, buildExportText(exportNote, payload.format));
+  const batchAssetCache = new Map<string, string>();
+  const batchPdfWindow = payload.format === "pdf" ? createHiddenPdfWindow() : null;
+  try {
+    for (const note of notes) {
+      const filePath = await uniqueExportPath(directory, safeExportName(note.title, payload.format));
+      if (payload.format === "pdf" && batchPdfWindow) {
+        const pdf = await renderNotePdfWithWindow(batchPdfWindow, note, batchAssetCache);
+        await atomicWriteBytes(filePath, pdf);
+      } else {
+        const exportNote = {
+          ...note,
+          content: await inlineAssetImages(note.content, attachmentsDir, batchAssetCache)
+        };
+        await atomicWriteFile(filePath, buildExportText(exportNote, payload.format as Exclude<BatchExportFormat, "pdf">));
+      }
+    }
+  } finally {
+    if (batchPdfWindow && !batchPdfWindow.isDestroyed()) {
+      batchPdfWindow.destroy();
+    }
   }
 
   return { directory, count: notes.length };
@@ -2292,12 +2568,17 @@ async function batchExportNotes(
 async function createClipboardNote(): Promise<NoteRecord | null> {
   const image = clipboard.readImage();
   if (!image.isEmpty()) {
-    const dataUrl = image.toDataURL();
+    await ensureNotesDatabaseReady();
+    await fs.mkdir(attachmentsDir, { recursive: true });
+    const fileName = `${randomUUID()}.png`;
+    const pngBuffer = image.toPNG();
+    await fs.writeFile(path.join(attachmentsDir, fileName), pngBuffer);
+    const assetSrc = assetUrlForFileName(fileName);
     const content: NoteRecord["content"] = {
       type: "doc",
-      content: [{ type: "image", attrs: { src: dataUrl, alt: "", title: null } }]
+      content: [{ type: "image", attrs: { src: assetSrc, alt: "", title: null } }]
     };
-    return createNoteFromContent("Clipboard image", "[image]", content, `<p><img src="${dataUrl}" alt=""></p>`);
+    return createNoteFromContent("Clipboard image", "[image]", content, "");
   }
 
   const text = clipboard.readText().trim();
@@ -2904,17 +3185,16 @@ function toggleWindow() {
   showWindow();
 }
 
-const QUICK_NEW_HOTKEY = "CommandOrControl+Alt+B";
-
 function quickNewNote() {
   showWindow();
   mainWindow?.webContents.send("menu:new-note");
 }
 
-function registerHotkey(hotkey: string) {
+function registerHotkey(hotkey: string, quickNewHotkey = currentQuickNewHotkey) {
   globalShortcut.unregisterAll();
-  const quickNewOk = globalShortcut.register(QUICK_NEW_HOTKEY, quickNewNote);
-  if (!quickNewOk) console.warn(`[hotkey] 全局新建快捷键 ${QUICK_NEW_HOTKEY} 注册失败（可能被占用）`);
+  const quickTarget = quickNewHotkey.trim() || DEFAULT_QUICK_NEW_HOTKEY;
+  const quickNewOk = globalShortcut.register(quickTarget, quickNewNote);
+  if (!quickNewOk) console.warn(`[hotkey] 全局新建快捷键 ${quickTarget} 注册失败（可能被占用）`);
   const ok = globalShortcut.register(hotkey || DEFAULT_HOTKEY, toggleWindow);
   if (!ok) {
     globalShortcut.register(DEFAULT_HOTKEY, toggleWindow);
@@ -3002,6 +3282,12 @@ function registerIpc() {
     }
     return changed;
   });
+  ipcMain.handle("notes:remove-metadata", (_event, kind: NoteMetadataKind, value: string) =>
+    removeMetadataInDatabase(kind, value)
+  );
+  ipcMain.handle("notes:resolve-external-conflict", (_event, id: string, action: "reload" | "overwrite") =>
+    resolveExternalFileConflict(id, action)
+  );
   ipcMain.handle("notes:list-backups", (_event, id: string) => listNoteBackups(id));
   ipcMain.handle("notes:restore-backup-version", (_event, id: string, fileName: string) =>
     restoreNoteBackup(id, fileName)
@@ -3100,9 +3386,77 @@ function registerIpc() {
   ipcMain.handle("settings:update", async (_event, rawSettings: SettingsUpdatePayload) => {
     const settings = sanitizeSettingsPayload(rawSettings);
     const next = await updateStoredSettings(settings);
-    registerHotkey(next.hotkey);
+    currentUpdateProxyEnabled = next.updateProxyEnabled;
+    currentCustomUpdateProxy = next.customUpdateProxy;
+    currentQuickNewHotkey = next.quickNewHotkey;
+    registerHotkey(next.hotkey, next.quickNewHotkey);
     tray?.setToolTip(`随记 - ${next.hotkey} 呼出`);
     return next;
+  });
+  ipcMain.handle("settings:export", async () => {
+    const stored = await readStoredSettings();
+    const {
+      privacyPinHash: _hash,
+      privacyPinSalt: _salt,
+      privacyPinKdf: _kdf,
+      storageEncrypted: _encrypted,
+      ...portableSettings
+    } = stored;
+    const dialogOpts = {
+      title: "导出应用设置",
+      defaultPath: `suiji-settings-${new Date().toISOString().slice(0, 10)}.json`,
+      filters: [
+        { name: "JSON Settings", extensions: ["json"] },
+        { name: "All Files", extensions: ["*"] }
+      ]
+    };
+    const result = mainWindow ? await dialog.showSaveDialog(mainWindow, dialogOpts) : await dialog.showSaveDialog(dialogOpts);
+    if (result.canceled || !result.filePath) return null;
+    await atomicWriteFile(
+      result.filePath,
+      JSON.stringify({ app: "suiji", kind: "settings", version: 1, settings: portableSettings }, null, 2)
+    );
+    return result.filePath;
+  });
+  ipcMain.handle("settings:import", async () => {
+    const dialogOpts = {
+      title: "导入应用设置",
+      properties: ["openFile" as const],
+      filters: [
+        { name: "JSON Settings", extensions: ["json"] },
+        { name: "All Files", extensions: ["*"] }
+      ]
+    };
+    const result = mainWindow ? await dialog.showOpenDialog(mainWindow, dialogOpts) : await dialog.showOpenDialog(dialogOpts);
+    if (result.canceled || result.filePaths.length === 0) return null;
+    const parsed = JSON.parse(await fs.readFile(result.filePaths[0], "utf8")) as {
+      kind?: unknown;
+      settings?: Partial<StoredSettings>;
+    };
+    if (!parsed || typeof parsed !== "object" || !parsed.settings || typeof parsed.settings !== "object") {
+      throw new Error("无效的设置文件格式");
+    }
+    const current = await readStoredSettings();
+    const sanitizedIncoming = sanitizeStoredSettings(parsed.settings);
+    const next: StoredSettings = {
+      ...sanitizedIncoming,
+      storageEncrypted: current.storageEncrypted,
+      privacyPinHash: current.privacyPinHash,
+      privacyPinSalt: current.privacyPinSalt,
+      privacyPinKdf: current.privacyPinKdf
+    };
+    await writeStoredSettings(next);
+    currentTheme = next.theme;
+    currentUpdateProxyEnabled = next.updateProxyEnabled;
+    currentCustomUpdateProxy = next.customUpdateProxy;
+    currentQuickNewHotkey = next.quickNewHotkey;
+    app.setLoginItemSettings({ openAtLogin: next.launchAtLogin, openAsHidden: next.startHidden });
+    mainWindow?.setAlwaysOnTop(next.alwaysOnTop);
+    applyTitleBarOverlay(next.theme);
+    registerHotkey(next.hotkey, next.quickNewHotkey);
+    tray?.setToolTip(`随记 - ${next.hotkey} 呼出`);
+    refreshIdleLockMonitor();
+    return publicSettings(next, activePrivacyPin);
   });
   ipcMain.handle("settings:test-hotkey", async (_event, hotkey: string) => {
     const settings = await readSettings();
@@ -3116,7 +3470,7 @@ function registerIpc() {
     } catch {
       ok = false;
     }
-    registerHotkey(settings.hotkey);
+    registerHotkey(settings.hotkey, settings.quickNewHotkey);
     return ok;
   });
   ipcMain.handle("privacy:verify-pin", async (_event, pin: string) => {
@@ -3209,6 +3563,80 @@ function registerIpc() {
     await fs.writeFile(path.join(attachmentsDir, fileName), buffer);
     return assetUrlForFileName(fileName);
   });
+  ipcMain.handle("notes:save-image-as", async (_event, payload: unknown) => {
+    const body = (payload ?? {}) as { src?: unknown; suggestedName?: unknown };
+    const src = typeof body.src === "string" ? body.src.trim() : "";
+    if (!src) throw new Error("图片地址无效");
+
+    await ensureNotesDatabaseReady();
+    let buffer: Buffer;
+    let ext = "png";
+    let fallbackBaseName = "suiji-image";
+
+    const localResolved = resolveAssetFilePath(src);
+    if (localResolved) {
+      buffer = await fs.readFile(localResolved.filePath);
+      const parsedExt = path.extname(localResolved.fileName).slice(1).toLowerCase();
+      if (parsedExt) ext = parsedExt;
+      fallbackBaseName = path.basename(localResolved.fileName, path.extname(localResolved.fileName)) || "suiji-image";
+    } else if (src.startsWith("data:image/")) {
+      const match = src.match(/^data:image\/([a-z0-9.+-]+)(?:;(base64))?,(.*)$/i);
+      if (!match) throw new Error("不支持的数据图片格式");
+      ext = match[1].toLowerCase().replace("jpeg", "jpg").replace("svg+xml", "svg");
+      buffer = match[2]
+        ? Buffer.from(match[3], "base64")
+        : Buffer.from(decodeURIComponent(match[3]), "utf8");
+    } else if (/^https?:\/\//i.test(src)) {
+      const res = await net.fetch(src, { signal: AbortSignal.timeout(15_000) });
+      if (!res.ok) throw new Error(`下载图片失败（HTTP ${res.status}）`);
+      const arr = await res.arrayBuffer();
+      if (arr.byteLength > MAX_ASSET_BYTES) throw new Error("图片超过 20MB 上限");
+      buffer = Buffer.from(arr);
+      const ct = (res.headers.get("content-type") || "").toLowerCase();
+      if (ct.includes("jpeg") || ct.includes("jpg")) ext = "jpg";
+      else if (ct.includes("webp")) ext = "webp";
+      else if (ct.includes("gif")) ext = "gif";
+      else if (ct.includes("svg")) ext = "svg";
+      else if (ct.includes("png")) ext = "png";
+    } else {
+      throw new Error("不支持保存此图片来源");
+    }
+
+    const rawSuggested = typeof body.suggestedName === "string" ? body.suggestedName.trim() : "";
+    const safeSuggested = rawSuggested
+      // eslint-disable-next-line no-control-regex -- 清洗导出文件名非法字符
+      .replace(/[<>:"/\\|?*\x00-\x1f]/g, "_")
+      .replace(/\.+$/, "")
+      .slice(0, 80);
+    const baseName = safeSuggested || fallbackBaseName;
+    const defaultFileName = baseName.toLowerCase().endsWith(`.${ext}`) ? baseName : `${baseName}.${ext}`;
+
+    const saveOpts = {
+      title: "图片另存为",
+      defaultPath: defaultFileName,
+      filters: [
+        { name: "Images", extensions: [ext, "png", "jpg", "jpeg", "webp", "gif", "svg"] },
+        { name: "All Files", extensions: ["*"] }
+      ]
+    };
+    const result = mainWindow ? await dialog.showSaveDialog(mainWindow, saveOpts) : await dialog.showSaveDialog(saveOpts);
+    if (result.canceled || !result.filePath) return null;
+    await fs.writeFile(result.filePath, buffer);
+    return result.filePath;
+  });
+  ipcMain.handle("notes:reveal-image-asset", async (_event, src: unknown) => {
+    if (typeof src !== "string") return false;
+    await ensureNotesDatabaseReady();
+    const resolved = resolveAssetFilePath(src.trim());
+    if (!resolved) return false;
+    try {
+      await fs.stat(resolved.filePath);
+    } catch {
+      return false;
+    }
+    shell.showItemInFolder(resolved.filePath);
+    return true;
+  });
 }
 
 if (gotTheLock) {
@@ -3234,6 +3662,9 @@ if (gotTheLock) {
     const rawSettings = await prepareStoragePaths();
     const settings = publicSettings(rawSettings, activePrivacyPin);
     currentTheme = settings.theme;
+    currentUpdateProxyEnabled = settings.updateProxyEnabled;
+    currentCustomUpdateProxy = settings.customUpdateProxy;
+    currentQuickNewHotkey = settings.quickNewHotkey;
     app.setLoginItemSettings({
       openAtLogin: settings.launchAtLogin,
       openAsHidden: settings.startHidden
@@ -3245,7 +3676,9 @@ if (gotTheLock) {
       prepareForInstall: prepareForUpdateInstall,
       rollbackInstallFlags: rollbackUpdateInstallFlags,
       openExternalUrl: openValidatedExternalUrl,
-      writeDebugLog
+      writeDebugLog,
+      isUpdateProxyEnabled: () => currentUpdateProxyEnabled,
+      getCustomUpdateProxy: () => currentCustomUpdateProxy
     });
     registerIpc();
     createApplicationMenu();
@@ -3253,7 +3686,7 @@ if (gotTheLock) {
     mainWindow?.setAlwaysOnTop(settings.alwaysOnTop);
     applyTitleBarOverlay(settings.theme);
     createTray(settings);
-    registerHotkey(settings.hotkey);
+    registerHotkey(settings.hotkey, settings.quickNewHotkey);
     refreshIdleLockMonitor();
 
     // 渲染进程首屏加载与主进程 SQLite WASM / 增量同步并行推进，加速冷启动

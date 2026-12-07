@@ -4,7 +4,12 @@ import { createRoot } from "react-dom/client";
 import { describe, expect, it } from "vitest";
 import { Editor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
-import { CollapsibleBlockExtensions, computeCollapsibleMenuPosition } from "../src/renderer/editor/collapsible-block";
+import {
+  CollapsibleBlockExtensions,
+  computeCollapsibleMenuPosition,
+  expandCollapsibleAncestors,
+  setAllCollapsibleBlocksOpen
+} from "../src/renderer/editor/collapsible-block";
 import { EditorPlaceholder } from "../src/renderer/editor/placeholder";
 import type { JSONContent } from "@tiptap/react";
 
@@ -469,5 +474,28 @@ describe("折叠块现代富文本交互", () => {
     });
     editor.destroy();
     host.remove();
+  });
+
+  it("expandCollapsibleAncestors 展开嵌套父折叠块，setAllCollapsibleBlocksOpen 批量切换全部折叠块", () => {
+    const editor = createEditor({
+      type: "doc",
+      content: [block("外层", false, [block("内层", false, [para("目标正文")])])]
+    });
+    let targetPos = 0;
+    editor.state.doc.descendants((node, pos) => {
+      if (node.type.name === "paragraph" && node.textContent === "目标正文") targetPos = pos + 1;
+    });
+    const tr = editor.state.tr;
+    expect(expandCollapsibleAncestors(tr, targetPos)).toBe(true);
+    editor.view.dispatch(tr);
+    const outerAfter = editor.getJSON().content?.[0];
+    expect(outerAfter?.attrs?.open).toBe(true);
+    expect(outerAfter?.content?.[1]?.content?.[0]?.attrs?.open).toBe(true);
+
+    expect(setAllCollapsibleBlocksOpen(editor, false)).toBe(true);
+    expect(editor.getJSON().content?.[0]?.attrs?.open).toBe(false);
+    expect(setAllCollapsibleBlocksOpen(editor, true)).toBe(true);
+    expect(editor.getJSON().content?.[0]?.content?.[1]?.content?.[0]?.attrs?.open).toBe(true);
+    editor.destroy();
   });
 });

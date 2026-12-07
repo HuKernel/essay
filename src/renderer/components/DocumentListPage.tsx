@@ -33,6 +33,7 @@ type DocumentListPageProps = {
   onListSortChange: (sort: "default" | "updated" | "created" | "title") => void;
   onOpenNote: (id: string) => void;
   onToggleTask: (task: OpenTask) => void;
+  onCreateDailyNote?: (dateKey: string) => void;
   onTogglePin: (id: string) => void;
   onToggleFavorite: (id: string) => void;
   onToggleArchive: (id: string) => void;
@@ -80,6 +81,7 @@ export const DocumentListPage = memo(function DocumentListPage(props: DocumentLi
     onListSortChange,
     onOpenNote,
     onToggleTask,
+    onCreateDailyNote,
     onTogglePin,
     onToggleFavorite,
     onToggleArchive,
@@ -109,17 +111,22 @@ export const DocumentListPage = memo(function DocumentListPage(props: DocumentLi
   }
   const visibleSelectedIds = retainVisibleNoteIds(selectedIds, filteredNotes);
 
-  const { calendarCells, dayNotes } = useMemo(() => {
+  const { calendarCells, dayNotes, dayTasks } = useMemo(() => {
     if (viewMode !== "calendar") {
       return {
         calendarCells: [] as Array<{ day: number; key: string; count: number } | null>,
-        dayNotes: [] as NoteRecord[]
+        dayNotes: [] as NoteRecord[],
+        dayTasks: [] as OpenTask[]
       };
     }
-    const notesByDay = new Map<string, number>();
+    const itemsByDay = new Map<string, number>();
     for (const note of filteredNotes) {
       const key = dayKeyOf(note.updatedAt);
-      notesByDay.set(key, (notesByDay.get(key) ?? 0) + 1);
+      itemsByDay.set(key, (itemsByDay.get(key) ?? 0) + 1);
+    }
+    for (const task of openTasks) {
+      const taskDay = task.dueDate ?? task.scheduledDate;
+      if (taskDay) itemsByDay.set(taskDay, (itemsByDay.get(taskDay) ?? 0) + 1);
     }
     const monthPrefix = `${calendarMonth.getFullYear()}-${`${calendarMonth.getMonth() + 1}`.padStart(2, "0")}-`;
     const cells: Array<{ day: number; key: string; count: number } | null> = [
@@ -127,7 +134,7 @@ export const DocumentListPage = memo(function DocumentListPage(props: DocumentLi
       ...Array.from({ length: new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() + 1, 0).getDate() }, (_, index) => {
         const day = index + 1;
         const key = `${monthPrefix}${`${day}`.padStart(2, "0")}`;
-        return { day, key, count: notesByDay.get(key) ?? 0 };
+        return { day, key, count: itemsByDay.get(key) ?? 0 };
       })
     ];
     const selectedDayNotes = calendarDay
@@ -135,8 +142,11 @@ export const DocumentListPage = memo(function DocumentListPage(props: DocumentLi
           .filter((note) => dayKeyOf(note.updatedAt) === calendarDay)
           .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
       : [];
-    return { calendarCells: cells, dayNotes: selectedDayNotes };
-  }, [viewMode, filteredNotes, calendarMonth, calendarDay]);
+    const selectedDayTasks = calendarDay
+      ? openTasks.filter((task) => task.dueDate === calendarDay || task.scheduledDate === calendarDay)
+      : [];
+    return { calendarCells: cells, dayNotes: selectedDayNotes, dayTasks: selectedDayTasks };
+  }, [viewMode, filteredNotes, openTasks, calendarMonth, calendarDay]);
 
   const totalListItems = viewMode === "tasks" ? openTasks.length : viewMode === "calendar" ? 0 : filteredNotes.length;
   const hasMoreItems = visibleLimit < totalListItems;
@@ -311,9 +321,36 @@ export const DocumentListPage = memo(function DocumentListPage(props: DocumentLi
           </div>
           {calendarDay ? (
             <>
-              <div className="doc-list-section-label">
-                {calendarDay} 的记录 · {dayNotes.length}
+              <div className="calendar-day-head">
+                <div className="doc-list-section-label">
+                  {calendarDay} 的记录 · {dayNotes.length}
+                  {dayTasks.length > 0 ? ` · 待办 ${dayTasks.length}` : ""}
+                </div>
+                {onCreateDailyNote ? (
+                  <button
+                    type="button"
+                    className="calendar-day-create"
+                    onClick={() => onCreateDailyNote(calendarDay)}
+                  >
+                    + 新建当日记录
+                  </button>
+                ) : null}
               </div>
+              {dayTasks.length > 0 ? (
+                <div className="calendar-day-tasks">
+                  {dayTasks.map((task, index) => (
+                    <button
+                      key={`${task.noteId}-${task.taskIndex}-${index}`}
+                      type="button"
+                      className="calendar-day-task"
+                      onClick={() => onOpenNote(task.noteId)}
+                    >
+                      <span className="calendar-day-task-text">{task.text || "未命名待办"}</span>
+                      <span className="calendar-day-task-note">{task.noteTitle}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
               <div className="doc-list-grid">
                 {dayNotes.length === 0 ? (
                   <p className="doc-list-empty">这一天没有记录</p>

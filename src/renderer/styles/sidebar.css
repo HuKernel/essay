@@ -440,7 +440,7 @@
   z-index: 80;
   display: flex;
   flex-direction: column;
-  min-width: 210px;
+  min-width: 192px;
   max-height: 440px;
   overflow-y: auto;
   border: 1px solid var(--panel-border);
@@ -785,7 +785,7 @@
 .calendar-cell {
   position: relative;
   display: grid;
-  min-height: 32px;
+  min-height: 28px;
   place-items: center;
   border: 1px solid transparent;
   border-radius: 8px;
@@ -812,7 +812,7 @@
 }
 
 .calendar-pad {
-  min-height: 32px;
+  min-height: 28px;
 }
 
 .calendar-dot {

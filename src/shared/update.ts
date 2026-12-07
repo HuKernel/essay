@@ -1,17 +1,69 @@
 export const GITHUB_REPO_OWNER = "HuKernel";
 export const GITHUB_REPO_NAME = "essay";
-export const GITHUB_RELEASES_URL = `https://github.com/${GITHUB_REPO_OWNER}/${GITHUB_REPO_NAME}/releases`;
+export const GITHUB_BASE_URL = "https://github.com";
+export const GITHUB_RELEASES_URL = `${GITHUB_BASE_URL}/${GITHUB_REPO_OWNER}/${GITHUB_REPO_NAME}/releases`;
 export const GITHUB_LATEST_RELEASE_URL = `${GITHUB_RELEASES_URL}/latest`;
 
+export type UpdateMirrorSource = {
+  id: string;
+  label: string;
+  proxyPrefix: string;
+  supportsAtom: boolean;
+  supportsLatestJson: boolean;
+};
+
+/**
+ * 经过实测可用于 GitHub Releases 更新检查与安装包 Range 下载的默认国内加速镜像。
+ * 每次更新都会在镜像不可用或校验失败时自动切换到下一镜像，并始终保留 GitHub 官方直连作为最终兜底。
+ */
+export const DOMESTIC_UPDATE_MIRRORS: readonly UpdateMirrorSource[] = [
+  {
+    id: "ghfast",
+    label: "国内加速 (ghfast.top)",
+    proxyPrefix: "https://ghfast.top/",
+    supportsAtom: false,
+    supportsLatestJson: true
+  },
+  {
+    id: "gh-proxy-org",
+    label: "国内加速 (gh-proxy.org)",
+    proxyPrefix: "https://gh-proxy.org/",
+    supportsAtom: true,
+    supportsLatestJson: false
+  },
+  {
+    id: "gh-proxy-com",
+    label: "国内加速 (gh-proxy.com)",
+    proxyPrefix: "https://gh-proxy.com/",
+    supportsAtom: true,
+    supportsLatestJson: false
+  },
+  {
+    id: "cdn-gh-proxy",
+    label: "国内加速 (cdn.gh-proxy.com)",
+    proxyPrefix: "https://cdn.gh-proxy.com/",
+    supportsAtom: true,
+    supportsLatestJson: false
+  },
+  {
+    id: "hk-gh-proxy",
+    label: "国内加速 (hk.gh-proxy.com)",
+    proxyPrefix: "https://hk.gh-proxy.com/",
+    supportsAtom: true,
+    supportsLatestJson: false
+  }
+];
+
+export const DIRECT_GITHUB_SOURCE: UpdateMirrorSource = {
+  id: "direct",
+  label: "GitHub 官方直连",
+  proxyPrefix: "",
+  supportsAtom: true,
+  supportsLatestJson: true
+};
+
 export type UpdatePhase =
-  | "idle"
-  | "checking"
-  | "available"
-  | "not-available"
-  | "downloading"
-  | "downloaded"
-  | "error"
-  | "unsupported";
+  "idle" | "checking" | "available" | "not-available" | "downloading" | "downloaded" | "error" | "unsupported";
 
 export type AppUpdateState = {
   phase: UpdatePhase;
@@ -19,6 +71,7 @@ export type AppUpdateState = {
   latestVersion: string | null;
   releaseNotes: string;
   releaseUrl: string;
+  activeMirrorLabel: string | null;
   progressPercent: number | null;
   transferredBytes: number | null;
   totalBytes: number | null;
@@ -30,7 +83,10 @@ export type AppUpdateState = {
 };
 
 const SEMVER_TAG_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+const STABLE_SEMVER_TAG_PATTERN = /^v?(\d+\.\d+\.\d+)$/i;
+const VALID_TAG_PATTERN = /^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/i;
 const HTML_TAG_PATTERN = /<[^>]+>/g;
+const ENTRY_BLOCK_PATTERN = /<entry\b[^>]*>([\s\S]*?)<\/entry>/gi;
 
 export function createInitialUpdateState(currentVersion: string, canAutoUpdate: boolean): AppUpdateState {
   return {
@@ -39,6 +95,7 @@ export function createInitialUpdateState(currentVersion: string, canAutoUpdate: 
     latestVersion: null,
     releaseNotes: "",
     releaseUrl: GITHUB_LATEST_RELEASE_URL,
+    activeMirrorLabel: null,
     progressPercent: null,
     transferredBytes: null,
     totalBytes: null,
@@ -48,6 +105,154 @@ export function createInitialUpdateState(currentVersion: string, canAutoUpdate: 
     errorMessage: null,
     silent: true
   };
+}
+
+/** 规范化用户填写的自定义 GitHub 加速代理前缀；仅允许 http(s) URL，非法时返回空串 */
+export function normalizeCustomProxyPrefix(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return "";
+    const href = parsed.toString().replace(/\/+$/, "");
+    return `${href}/`;
+  } catch {
+    return "";
+  }
+}
+
+function buildCustomMirrorSource(customProxyPrefix: string): UpdateMirrorSource | null {
+  const normalized = normalizeCustomProxyPrefix(customProxyPrefix);
+  if (!normalized) return null;
+  let hostLabel = normalized;
+  try {
+    hostLabel = new URL(normalized).host || normalized;
+  } catch {
+    // keep normalized fallback
+  }
+  return {
+    id: "custom",
+    label: `自定义加速 (${hostLabel})`,
+    proxyPrefix: normalized,
+    supportsAtom: true,
+    supportsLatestJson: true
+  };
+}
+
+/** 更新检查优先级：若配置自定义代理则置顶，其次优先支持 releases.atom 的国内镜像（可同时取回中文更新日志），最后直连兜底 */
+export function getUpdateCheckSources(proxyEnabled: boolean, customProxyPrefix = ""): UpdateMirrorSource[] {
+  if (!proxyEnabled) return [DIRECT_GITHUB_SOURCE];
+  const custom = buildCustomMirrorSource(customProxyPrefix);
+  const atomFirst = DOMESTIC_UPDATE_MIRRORS.filter((item) => item.supportsAtom);
+  const rest = DOMESTIC_UPDATE_MIRRORS.filter((item) => !item.supportsAtom);
+  return [...(custom ? [custom] : []), ...atomFirst, ...rest, DIRECT_GITHUB_SOURCE];
+}
+
+/** 安装包下载优先级：若配置自定义代理则置顶，其次按国内节点下载速度与断点续传能力依次尝试，全部异常时回退 GitHub 直连 */
+export function getUpdateDownloadSources(proxyEnabled: boolean, customProxyPrefix = ""): UpdateMirrorSource[] {
+  if (!proxyEnabled) return [DIRECT_GITHUB_SOURCE];
+  const custom = buildCustomMirrorSource(customProxyPrefix);
+  return [...(custom ? [custom] : []), ...DOMESTIC_UPDATE_MIRRORS, DIRECT_GITHUB_SOURCE];
+}
+
+/** 为 GitHub 相对路径构造直连或经国内代理转发的完整请求地址 */
+export function buildGitHubTargetUrl(source: UpdateMirrorSource, targetPath: string): string {
+  const cleanPath = targetPath.replace(/^\/+/, "");
+  const githubUrl = `${GITHUB_BASE_URL}/${cleanPath}`;
+  if (!source.proxyPrefix) return githubUrl;
+  const prefix = source.proxyPrefix.endsWith("/") ? source.proxyPrefix : `${source.proxyPrefix}/`;
+  return `${prefix}${githubUrl}`;
+}
+
+/** 根据仓库与标签页版本构造安装包 / latest.yml / blockmap 下载地址 */
+export function buildGitHubReleaseFileUrl(
+  source: UpdateMirrorSource,
+  owner: string,
+  repo: string,
+  tag: string,
+  fileName: string
+): string {
+  const cleanFile = fileName.trim().replace(/^\/+/, "");
+  const encodedFile = cleanFile
+    .split("/")
+    .map((segment) => encodeURIComponent(decodeSafeUriComponent(segment)))
+    .join("/");
+  return buildGitHubTargetUrl(source, `${owner}/${repo}/releases/download/${encodeURIComponent(tag)}/${encodedFile}`);
+}
+
+function decodeSafeUriComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+/** 从 GitHub releases.atom XML 中提取最新正式版标签与 Release Notes */
+export function parseAtomLatestRelease(
+  xmlText: string,
+  options?: { allowPrerelease?: boolean }
+): { tag: string; releaseNotes: string } | null {
+  if (!xmlText || typeof xmlText !== "string") return null;
+  const allowPrerelease = options?.allowPrerelease === true;
+  ENTRY_BLOCK_PATTERN.lastIndex = 0;
+
+  let match: RegExpExecArray | null;
+  while ((match = ENTRY_BLOCK_PATTERN.exec(xmlText)) !== null) {
+    const entry = match[1];
+    const linkMatch = entry.match(/<link[^>]*href=["'][^"']*\/releases\/tag\/([^"/?#]+)["']/i);
+    const idMatch = entry.match(/<id>[^<]*\/([^/<]+)<\/id>/i);
+    const titleMatch = entry.match(/<title[^>]*>([^<]+)<\/title>/i);
+    const rawTag = decodeSafeUriComponent((linkMatch?.[1] || idMatch?.[1] || titleMatch?.[1] || "").trim());
+    if (!rawTag) continue;
+    const isValid = allowPrerelease ? VALID_TAG_PATTERN.test(rawTag) : STABLE_SEMVER_TAG_PATTERN.test(rawTag);
+    if (!isValid) continue;
+
+    const contentMatch = entry.match(/<content[^>]*>([\s\S]*?)<\/content>/i);
+    const decodedHtml = contentMatch?.[1] ? decodeBasicHtmlEntities(contentMatch[1]) : "";
+    return {
+      tag: rawTag,
+      releaseNotes: normalizeReleaseNotes(decodedHtml)
+    };
+  }
+  return null;
+}
+
+/** 从 GitHub /releases/latest JSON 响应中提取 tag_name 与 Markdown 正文 */
+export function parseLatestReleaseJson(
+  jsonText: string,
+  options?: { allowPrerelease?: boolean }
+): { tag: string; releaseNotes: string } | null {
+  if (!jsonText || typeof jsonText !== "string") return null;
+  try {
+    const parsed = JSON.parse(jsonText) as { tag_name?: unknown; prerelease?: unknown; body?: unknown };
+    if (typeof parsed.tag_name !== "string") return null;
+    const allowPrerelease = options?.allowPrerelease === true;
+    if (!allowPrerelease && parsed.prerelease === true) return null;
+    const tag = parsed.tag_name.trim();
+    const isValid = allowPrerelease ? VALID_TAG_PATTERN.test(tag) : STABLE_SEMVER_TAG_PATTERN.test(tag);
+    if (!isValid) return null;
+    return {
+      tag,
+      releaseNotes: normalizeReleaseNotes(typeof parsed.body === "string" ? parsed.body : "")
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** 从 GitHub /releases/latest JSON 响应中提取 tag_name */
+export function parseLatestReleaseTagJson(jsonText: string): string | null {
+  if (!jsonText || typeof jsonText !== "string") return null;
+  try {
+    const parsed = JSON.parse(jsonText) as { tag_name?: unknown; prerelease?: unknown };
+    if (typeof parsed.tag_name !== "string") return null;
+    const tag = parsed.tag_name.trim();
+    return VALID_TAG_PATTERN.test(tag) ? tag : null;
+  } catch {
+    return null;
+  }
 }
 
 /** 根据版本号构造 GitHub Release 标签页地址；无效版本号回退 latest 页面 */

@@ -20,7 +20,7 @@ function renderImage(node: JSONContent) {
   const src = String(node.attrs?.src ?? "").trim();
   if (!src) return "";
 
-  const alt = escapeImageAlt(String(node.attrs?.alt ?? ""));
+  const alt = escapeImageAlt(String(node.attrs?.alt || node.attrs?.caption || ""));
   const title = String(node.attrs?.title ?? "").trim();
   const titlePart = title ? ` "${title.replace(/"/g, '\\"')}"` : "";
   return `![${alt}](${src}${titlePart})`;

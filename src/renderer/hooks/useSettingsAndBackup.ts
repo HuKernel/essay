@@ -2,7 +2,7 @@ import { useRef, useState, type Dispatch, type MutableRefObject, type SetStateAc
 import { DEFAULT_APP_SETTINGS, type ViewMode } from "../constants";
 import { describeRestoreFailures, formatHotkeyEvent, settingsPayload } from "../utils/text";
 import { formatStorageBytes } from "../../shared/format";
-import type { AppSettings, NoteRecord, StorageStats } from "../../shared/types";
+import type { AppSettings, NoteRecord, NoteSummary, StorageStats } from "../../shared/types";
 
 type UseSettingsAndBackupParams = {
   settings: AppSettings | null;
@@ -11,7 +11,7 @@ type UseSettingsAndBackupParams = {
   saveActive: (options?: { skipClean?: boolean }) => Promise<unknown>;
   reloadNotes: (selectMode?: ViewMode) => Promise<NoteRecord[]>;
   reloadNotesAfterExternalImport: (preferredId?: string) => Promise<void>;
-  onImportedMarkdownNotes: (loaded: NoteRecord[], activeId: string) => void;
+  onImportedMarkdownNotes: (summaries: NoteSummary[], activeId: string) => void;
   onDataFolderLocked: () => void;
   onDataFolderUnlocked: (createdFirst?: NoteRecord) => void;
   onRequireUnlock: () => void;
@@ -35,6 +35,8 @@ export function useSettingsAndBackup(params: UseSettingsAndBackupParams) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [hotkeyDraft, setHotkeyDraft] = useState("");
   const [hotkeyStatus, setHotkeyStatus] = useState("");
+  const [quickNewHotkeyDraft, setQuickNewHotkeyDraft] = useState("");
+  const [quickNewHotkeyStatus, setQuickNewHotkeyStatus] = useState("");
   const [currentPrivacyPinDraft, setCurrentPrivacyPinDraft] = useState("");
   const [privacyPinDraft, setPrivacyPinDraft] = useState("");
   const [clearPrivacyPin, setClearPrivacyPin] = useState(false);
@@ -44,6 +46,7 @@ export function useSettingsAndBackup(params: UseSettingsAndBackupParams) {
 
   const settingsSnapshotRef = useRef<AppSettings | null>(null);
   const hotkeyTestSeqRef = useRef(0);
+  const quickNewHotkeyTestSeqRef = useRef(0);
 
   async function refreshStorageStats() {
     if (typeof window.suiji.getStorageStats !== "function") return;
@@ -59,6 +62,8 @@ export function useSettingsAndBackup(params: UseSettingsAndBackupParams) {
     // 已有快照说明设置已在打开流程中，重复进入会覆盖快照，Esc/取消就无法回滚了
     if (settingsSnapshotRef.current) return;
     settingsSnapshotRef.current = settingsRef.current;
+    setHotkeyDraft(settingsRef.current?.hotkey ?? "");
+    setQuickNewHotkeyDraft(settingsRef.current?.quickNewHotkey ?? "");
     setSettingsOpen(true);
     void refreshStorageStats();
   }
@@ -76,28 +81,48 @@ export function useSettingsAndBackup(params: UseSettingsAndBackupParams) {
     setClearPrivacyPin(false);
     setHotkeyStatus("");
     setHotkeyDraft(settings?.hotkey ?? "");
+    setQuickNewHotkeyStatus("");
+    setQuickNewHotkeyDraft(settings?.quickNewHotkey ?? "");
   }
 
-  async function handleHotkeyRecord(event: React.KeyboardEvent<HTMLInputElement>) {
+  async function recordHotkeyCombination(
+    event: React.KeyboardEvent<HTMLInputElement>,
+    setDraft: Dispatch<SetStateAction<string>>,
+    setStatus: Dispatch<SetStateAction<string>>,
+    seqRef: MutableRefObject<number>
+  ) {
     event.preventDefault();
     event.stopPropagation();
     const next = formatHotkeyEvent(event);
     if (!next) {
-      setHotkeyStatus("继续按下带 Ctrl/Alt/Shift 的完整组合键");
+      setStatus("继续按下带 Ctrl/Alt/Shift 的完整组合键");
       return;
     }
-    setHotkeyDraft(next);
-    setHotkeyStatus("正在检测冲突...");
-    const seq = ++hotkeyTestSeqRef.current;
+    setDraft(next);
+    setStatus("正在检测冲突...");
+    const seq = ++seqRef.current;
     const available = await window.suiji.testHotkey(next);
-    if (seq !== hotkeyTestSeqRef.current) return;
-    setHotkeyStatus(available ? "快捷键可用" : "快捷键可能已被占用，建议更换");
+    if (seq !== seqRef.current) return;
+    setStatus(available ? "快捷键可用" : "快捷键可能已被占用，建议更换");
+  }
+
+  function handleHotkeyRecord(event: React.KeyboardEvent<HTMLInputElement>) {
+    return recordHotkeyCombination(event, setHotkeyDraft, setHotkeyStatus, hotkeyTestSeqRef);
+  }
+
+  function handleQuickNewHotkeyRecord(event: React.KeyboardEvent<HTMLInputElement>) {
+    return recordHotkeyCombination(
+      event,
+      setQuickNewHotkeyDraft,
+      setQuickNewHotkeyStatus,
+      quickNewHotkeyTestSeqRef
+    );
   }
 
   async function handleSettingsSave() {
     if (settingsSaving) return;
     const currentSettings = settings ?? DEFAULT_APP_SETTINGS;
-    const payload = settingsPayload(currentSettings, hotkeyDraft);
+    const payload = settingsPayload(currentSettings, hotkeyDraft, quickNewHotkeyDraft);
     const rewritesLocalData =
       payload.encryptLocalData !== currentSettings.storageEncrypted ||
       payload.backupHistoryEnabled !== currentSettings.backupHistoryEnabled ||
@@ -117,6 +142,8 @@ export function useSettingsAndBackup(params: UseSettingsAndBackupParams) {
       setSettings(next);
       setHotkeyDraft(next.hotkey);
       setHotkeyStatus("");
+      setQuickNewHotkeyDraft(next.quickNewHotkey);
+      setQuickNewHotkeyStatus("");
       setCurrentPrivacyPinDraft("");
       setPrivacyPinDraft("");
       setClearPrivacyPin(false);
@@ -211,10 +238,40 @@ export function useSettingsAndBackup(params: UseSettingsAndBackupParams) {
       setDataActionStatus("已取消 Markdown 导入");
       return;
     }
-    const loaded = await window.suiji.listNotes();
-    onImportedMarkdownNotes(loaded, imported[0].id);
+    const summaries = await window.suiji.listNoteSummaries();
+    onImportedMarkdownNotes(summaries, imported[0].id);
     setDataActionStatus(`已导入 ${imported.length} 个 Markdown 文件`);
     void refreshStorageStats();
+  }
+
+  async function handleExportSettings() {
+    if (typeof window.suiji.exportSettings !== "function") return;
+    try {
+      setDataActionStatus("正在导出配置...");
+      const filePath = await window.suiji.exportSettings();
+      setDataActionStatus(filePath ? `配置已导出：${filePath}` : "已取消导出配置");
+    } catch (error) {
+      setDataActionStatus(error instanceof Error ? error.message : "导出配置失败");
+    }
+  }
+
+  async function handleImportSettings() {
+    if (typeof window.suiji.importSettings !== "function") return;
+    try {
+      setDataActionStatus("正在导入配置...");
+      const imported = await window.suiji.importSettings();
+      if (!imported) {
+        setDataActionStatus("已取消导入配置");
+        return;
+      }
+      setSettings(imported);
+      setHotkeyDraft(imported.hotkey);
+      setQuickNewHotkeyDraft(imported.quickNewHotkey);
+      settingsSnapshotRef.current = imported;
+      setDataActionStatus("已导入配置（不含隐私密码，加密状态保持不变）");
+    } catch (error) {
+      setDataActionStatus(error instanceof Error ? error.message : "导入配置失败");
+    }
   }
 
   async function handleCleanupOrphanAssets() {
@@ -253,6 +310,7 @@ export function useSettingsAndBackup(params: UseSettingsAndBackupParams) {
     const loadedSettings = await window.suiji.getSettings();
     setSettings(loadedSettings);
     setHotkeyDraft(loadedSettings.hotkey);
+    setQuickNewHotkeyDraft(loadedSettings.quickNewHotkey);
     if (loadedSettings.storageEncrypted && !loadedSettings.storageUnlocked) {
       onDataFolderLocked();
       setDataActionStatus(`数据目录已切换：${dataPath}`);
@@ -277,6 +335,10 @@ export function useSettingsAndBackup(params: UseSettingsAndBackupParams) {
     setHotkeyDraft,
     hotkeyStatus,
     setHotkeyStatus,
+    quickNewHotkeyDraft,
+    setQuickNewHotkeyDraft,
+    quickNewHotkeyStatus,
+    setQuickNewHotkeyStatus,
     currentPrivacyPinDraft,
     setCurrentPrivacyPinDraft,
     privacyPinDraft,
@@ -290,12 +352,15 @@ export function useSettingsAndBackup(params: UseSettingsAndBackupParams) {
     openSettings,
     closeSettings,
     handleHotkeyRecord,
+    handleQuickNewHotkeyRecord,
     handleSettingsSave,
     handleBackupAllNotes,
     handleEncryptedBackupAllNotes,
     handleRestoreNotesBackup,
     handleImportEncryptedExport,
     handleImportMarkdown,
+    handleExportSettings,
+    handleImportSettings,
     handleCleanupOrphanAssets,
     handleOpenDataFolder,
     handleChangeDataFolder

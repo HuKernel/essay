@@ -287,21 +287,47 @@ export function PrivacyLock({
 type BlockRefPickerProps = {
   notes: NoteRecord[];
   activeNoteId: string;
+  onLoadNote?: (id: string) => Promise<NoteRecord>;
   onPick: (target: { noteId: string; title: string; text: string }) => void;
   onClose: () => void;
 };
 
-export function BlockRefPicker({ notes, activeNoteId, onPick, onClose }: BlockRefPickerProps) {
+export function BlockRefPicker({ notes, activeNoteId, onLoadNote, onPick, onClose }: BlockRefPickerProps) {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<NoteRecord | null>(null);
+  const [loadingNoteId, setLoadingNoteId] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState("");
   const dialogRef = useRef<HTMLDivElement | null>(null);
   useDialogFocus(dialogRef);
+  const normalizedQuery = query.trim().toLowerCase();
   const candidates = notes.filter(
     (note) =>
       !note.trashedAt &&
       note.id !== activeNoteId &&
-      (note.title.includes(query.trim()) || note.excerpt.includes(query.trim()) || !query.trim())
+      (!normalizedQuery ||
+        note.title.toLowerCase().includes(normalizedQuery) ||
+        note.excerpt.toLowerCase().includes(normalizedQuery))
   );
+
+  async function selectCandidateNote(note: NoteRecord) {
+    if (loadingNoteId) return;
+    setLoadError("");
+    if (!onLoadNote || (Array.isArray(note.content?.content) && note.content.content.length > 0)) {
+      setSelected(note);
+      return;
+    }
+    setLoadingNoteId(note.id);
+    try {
+      const fullNote = await onLoadNote(note.id);
+      setSelected(fullNote);
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : "读取笔记内容失败");
+    } finally {
+      setLoadingNoteId(null);
+    }
+  }
+
+  const selectedBlocks = selected ? extractNoteBlocks(selected) : [];
 
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
@@ -328,9 +354,10 @@ export function BlockRefPicker({ notes, activeNoteId, onPick, onClose }: BlockRe
             autoFocus
           />
         )}
+        {loadError ? <p className="modal-error">{loadError}</p> : null}
         <div className="blockref-list">
           {selected
-            ? extractNoteBlocks(selected).map((text, index) => (
+            ? selectedBlocks.map((text, index) => (
                 <button
                   key={index}
                   type="button"
@@ -345,14 +372,17 @@ export function BlockRefPicker({ notes, activeNoteId, onPick, onClose }: BlockRe
                   key={note.id}
                   type="button"
                   className="blockref-item"
-                  onClick={() => setSelected(note)}
+                  disabled={Boolean(loadingNoteId)}
+                  onClick={() => void selectCandidateNote(note)}
                 >
                   <strong>{note.title || "未命名记录"}</strong>
-                  <span>{note.excerpt || "空记录"}</span>
+                  <span>{loadingNoteId === note.id ? "正在读取正文块..." : note.excerpt || "空记录"}</span>
                 </button>
               ))}
-          {(selected ? extractNoteBlocks(selected) : candidates).length === 0 ? (
-            <p className="blockref-empty">这篇笔记没有可引用的文字块</p>
+          {(selected ? selectedBlocks : candidates).length === 0 ? (
+            <p className="blockref-empty">
+              {selected ? "这篇笔记没有可引用的文字块" : "没有找到可引用的笔记"}
+            </p>
           ) : null}
         </div>
         <div className="modal-actions">

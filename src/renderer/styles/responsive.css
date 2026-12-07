@@ -52,7 +52,7 @@
     left: 10px;
     bottom: 10px;
     z-index: 30;
-    width: min(280px, calc(100vw - 48px));
+    width: min(236px, calc(100vw - 48px));
     border: 1px solid var(--panel-border);
     border-radius: 16px;
     box-shadow: var(--shadow-floating);

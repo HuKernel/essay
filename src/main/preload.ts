@@ -12,6 +12,7 @@ import type {
   EncryptedExportImportOptions,
   EncryptedExportImportResult,
   ExportPayload,
+  ExternalFileConflict,
   NoteRecord,
   NoteSummary,
   RestoreResult,
@@ -47,6 +48,10 @@ const api = {
   getStorageStats: () => ipcRenderer.invoke("notes:storage-stats") as Promise<StorageStats>,
   cleanupOrphanAssets: () => ipcRenderer.invoke("notes:cleanup-assets") as Promise<CleanupAssetsResult>,
   renameTag: (from: string, to: string) => ipcRenderer.invoke("notes:rename-tag", from, to) as Promise<number>,
+  removeMetadata: (kind: "tag" | "folder", value: string) =>
+    ipcRenderer.invoke("notes:remove-metadata", kind, value) as Promise<number>,
+  resolveExternalConflict: (id: string, action: "reload" | "overwrite") =>
+    ipcRenderer.invoke("notes:resolve-external-conflict", id, action) as Promise<NoteRecord | null>,
   listNoteBackups: (id: string) => ipcRenderer.invoke("notes:list-backups", id) as Promise<BackupEntry[]>,
   restoreNoteBackup: (id: string, fileName: string) =>
     ipcRenderer.invoke("notes:restore-backup-version", id, fileName) as Promise<NoteRecord>,
@@ -60,12 +65,18 @@ const api = {
   consumeOpenFiles: () => ipcRenderer.invoke("app:consume-open-files") as Promise<string[]>,
   saveImageAsset: (payload: { data: ArrayBuffer; ext: string }) =>
     ipcRenderer.invoke("notes:save-asset", payload) as Promise<string>,
+  saveImageAssetAs: (payload: { src: string; suggestedName?: string }) =>
+    ipcRenderer.invoke("notes:save-image-as", payload) as Promise<string | null>,
+  revealImageAsset: (src: string) =>
+    ipcRenderer.invoke("notes:reveal-image-asset", src) as Promise<boolean>,
   batchExportNotes: (payload: BatchExportRequest) =>
     ipcRenderer.invoke("notes:batch-export", payload) as Promise<string | { directory: string; count: number } | null>,
   exportNote: (payload: ExportPayload) => ipcRenderer.invoke("notes:export", payload) as Promise<string | null>,
   getSettings: () => ipcRenderer.invoke("settings:get") as Promise<AppSettings>,
   updateSettings: (settings: SettingsUpdatePayload) =>
     ipcRenderer.invoke("settings:update", settings) as Promise<AppSettings>,
+  exportSettings: () => ipcRenderer.invoke("settings:export") as Promise<string | null>,
+  importSettings: () => ipcRenderer.invoke("settings:import") as Promise<AppSettings | null>,
   testHotkey: (hotkey: string) => ipcRenderer.invoke("settings:test-hotkey", hotkey) as Promise<boolean>,
   verifyPrivacyPin: (pin: string) => ipcRenderer.invoke("privacy:verify-pin", pin) as Promise<boolean>,
   openExternalLink: (url: string) => ipcRenderer.invoke("shell:open-external", url) as Promise<boolean>,
@@ -187,6 +198,13 @@ const api = {
     ipcRenderer.on("notes:reload", listener);
     return () => {
       ipcRenderer.removeListener("notes:reload", listener);
+    };
+  },
+  onExternalConflict: (callback: (payload: ExternalFileConflict) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: ExternalFileConflict) => callback(payload);
+    ipcRenderer.on("notes:external-conflict", listener);
+    return () => {
+      ipcRenderer.removeListener("notes:external-conflict", listener);
     };
   },
   onOpenDueTask: (callback: (payload: { noteId: string; text: string }) => void) => {

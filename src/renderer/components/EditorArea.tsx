@@ -17,10 +17,16 @@ import {
   ChevronsUp,
   Code,
   Copy,
+  Download,
   FileOutput,
+  FolderOpen,
   Highlighter,
+  Image as ImageIcon,
+  ImagePlus,
   Italic,
   Link2,
+  Maximize2,
+  MessageSquareText,
   Repeat2,
   Strikethrough,
   Trash2,
@@ -28,7 +34,9 @@ import {
   Underline as UnderlineIcon
 } from "lucide-react";
 import { TABLE_CELL_COLORS } from "../../shared/table-cells";
+import { assetFileNameFromUrl } from "../../shared/note-assets";
 import { HR_VARIANTS, HR_VARIANT_LABELS, type HRVariant } from "../editor/hr-variant";
+import { dispatchImageNodeAction, type ImageAlign } from "../editor/image-resize";
 import { keepEditorFocus } from "./common";
 import { EditorErrorBoundary } from "./EditorErrorBoundary";
 import { requestOpenNote } from "../editor/craft-blocks";
@@ -44,8 +52,14 @@ type EditorAreaProps = {
   onFocusEnd: () => void;
   onFocus: () => void;
   onImageChosen: (file: File | undefined) => void;
+  onImagesChosen?: (files: File[]) => void;
   onEditLink: () => void;
   onOpenFormat: () => void;
+  onReplaceImage?: (pos: number) => void;
+  onEditImageUrl?: (pos: number, currentSrc: string) => void;
+  onSetNoteCoverFromImage?: (assetFileName: string) => void;
+  onSaveImageAs?: (src: string, alt?: string) => void;
+  onRevealImageAsset?: (src: string) => void;
   /** 把一段顶级块范围提取为子页面（原位替换为卡片） */
   onPromoteToSubpage: (range: { from: number; to: number }) => void;
 };
@@ -56,6 +70,7 @@ type CtxMenuState = {
   node: ProseMirrorNode;
   start: number;
   cellPos: number;
+  isTopLevel: boolean;
   noteId: string;
 };
 
@@ -98,8 +113,14 @@ export function EditorArea(props: EditorAreaProps) {
     onFocusEnd,
     onFocus,
     onImageChosen,
+    onImagesChosen,
     onEditLink,
     onOpenFormat,
+    onReplaceImage,
+    onEditImageUrl,
+    onSetNoteCoverFromImage,
+    onSaveImageAs,
+    onRevealImageAsset,
     onPromoteToSubpage
   } = props;
 
@@ -220,17 +241,39 @@ export function EditorArea(props: EditorAreaProps) {
         return true;
       });
     }
+    const imgBlockEl = event.target instanceof Element ? event.target.closest(".image-block") : null;
+    if ((!node || start < 0) && imgBlockEl) {
+      editor.state.doc.descendants((candidate, pos) => {
+        if (candidate.type.name === "image") {
+          const dom = editor.view.nodeDOM(pos);
+          if (
+            dom === imgBlockEl ||
+            (dom instanceof Element && event.target instanceof Node && dom.contains(event.target))
+          ) {
+            node = candidate;
+            start = pos;
+            return false;
+          }
+        }
+        return true;
+      });
+    }
     if (!node || start < 0) {
       const posInfo = editor.view.posAtCoords({ left: event.clientX, top: event.clientY });
       if (!posInfo) return;
       const $pos = editor.state.doc.resolve(posInfo.pos);
-      if ($pos.depth < 1) return;
-      node = $pos.node(1);
-      start = $pos.before(1);
-      for (let depth = $pos.depth; depth > 0; depth -= 1) {
-        if ($pos.node(depth).type.name === "tableCell" || $pos.node(depth).type.name === "tableHeader") {
-          cellPos = $pos.before(depth);
-          break;
+      if ($pos.nodeAfter?.type.name === "image") {
+        node = $pos.nodeAfter;
+        start = posInfo.pos;
+      } else {
+        if ($pos.depth < 1) return;
+        node = $pos.node(1);
+        start = $pos.before(1);
+        for (let depth = $pos.depth; depth > 0; depth -= 1) {
+          if ($pos.node(depth).type.name === "tableCell" || $pos.node(depth).type.name === "tableHeader") {
+            cellPos = $pos.before(depth);
+            break;
+          }
         }
       }
     }
@@ -246,14 +289,48 @@ export function EditorArea(props: EditorAreaProps) {
       }, 0);
     }
     event.preventDefault();
+    const isTopLevel = editor.state.doc.resolve(targetStart).depth === 0;
     setCtxMenu({
       x: Math.min(event.clientX, window.innerWidth - 264),
-      y: Math.min(event.clientY, window.innerHeight - 560),
+      y: Math.min(event.clientY, Math.max(12, window.innerHeight - 400)),
       node: targetNode,
       start: targetStart,
       cellPos,
+      isTopLevel,
       noteId
     });
+  }
+
+  function runSetImageWidth(ratio: number | null) {
+    if (!editor || !ctxMenu || ctxMenu.node.type.name !== "image") return;
+    let nextWidth: number | null = null;
+    if (ratio !== null) {
+      const editorEl = editor.view.dom as HTMLElement | null;
+      const containerWidth = editorEl?.clientWidth ? Math.max(240, editorEl.clientWidth - 16) : 640;
+      nextWidth = Math.max(80, Math.round(containerWidth * ratio));
+    }
+    editor
+      .chain()
+      .focus()
+      .command(({ tr }) => {
+        tr.setNodeMarkup(ctxMenu.start, undefined, { ...ctxMenu.node.attrs, width: nextWidth });
+        return true;
+      })
+      .run();
+    setCtxMenu(null);
+  }
+
+  function runSetImageAlign(align: ImageAlign) {
+    if (!editor || !ctxMenu || ctxMenu.node.type.name !== "image") return;
+    editor
+      .chain()
+      .focus()
+      .command(({ tr }) => {
+        tr.setNodeMarkup(ctxMenu.start, undefined, { ...ctxMenu.node.attrs, align });
+        return true;
+      })
+      .run();
+    setCtxMenu(null);
   }
 
   /** 单元格级操作保留当前选区，不把光标重置到表格开头 */
@@ -350,9 +427,9 @@ export function EditorArea(props: EditorAreaProps) {
 
   function runRemove() {
     if (!editor || !ctxMenu) return;
-    const { start, node } = ctxMenu;
-    // 文档仅剩一个块时删除会违反 schema（doc 至少一个子块），改为替换成空段落
-    if (editor.state.doc.childCount <= 1) {
+    const { start, node, isTopLevel } = ctxMenu;
+    // 文档仅剩一个顶级块时删除会违反 schema（doc 至少一个子块），改为替换成空段落
+    if (isTopLevel && editor.state.doc.childCount <= 1) {
       editor
         .chain()
         .focus()
@@ -540,8 +617,13 @@ export function EditorArea(props: EditorAreaProps) {
         className="hidden-file-input"
         type="file"
         accept="image/*"
+        multiple
         onChange={(event) => {
-          onImageChosen(event.target.files?.[0]);
+          const files = Array.from(event.target.files ?? []);
+          if (files.length > 0) {
+            if (onImagesChosen) onImagesChosen(files);
+            else onImageChosen(files[0]);
+          }
           event.currentTarget.value = "";
         }}
       />
@@ -869,49 +951,226 @@ export function EditorArea(props: EditorAreaProps) {
                 <span className="block-ctx-divider" aria-hidden="true" />
               </>
             ) : null}
+            {ctxMenu.node.type.name === "image" ? (() => {
+              const src = typeof ctxMenu.node.attrs.src === "string" ? ctxMenu.node.attrs.src : "";
+              const alt = typeof ctxMenu.node.attrs.alt === "string" ? ctxMenu.node.attrs.alt : "";
+              const caption = typeof ctxMenu.node.attrs.caption === "string" ? ctxMenu.node.attrs.caption : "";
+              const currentAlign: ImageAlign =
+                ctxMenu.node.attrs.align === "center" || ctxMenu.node.attrs.align === "right"
+                  ? ctxMenu.node.attrs.align
+                  : "left";
+              const assetName = assetFileNameFromUrl(src);
+              return (
+                <>
+                  <span className="block-ctx-label">图片操作</span>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onMouseDown={keepEditorFocus}
+                    onClick={() => {
+                      dispatchImageNodeAction(ctxMenu.start, "preview");
+                      setCtxMenu(null);
+                    }}
+                  >
+                    <Maximize2 size={13} />
+                    <span>查看大图</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onMouseDown={keepEditorFocus}
+                    onClick={() => {
+                      dispatchImageNodeAction(ctxMenu.start, "copy");
+                      setCtxMenu(null);
+                    }}
+                  >
+                    <Copy size={13} />
+                    <span>复制图片</span>
+                  </button>
+                  {onSaveImageAs ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onMouseDown={keepEditorFocus}
+                      onClick={() => {
+                        onSaveImageAs(src, caption || alt);
+                        setCtxMenu(null);
+                      }}
+                    >
+                      <Download size={13} />
+                      <span>另存为...</span>
+                    </button>
+                  ) : null}
+                  {assetName && onRevealImageAsset ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onMouseDown={keepEditorFocus}
+                      onClick={() => {
+                        onRevealImageAsset(src);
+                        setCtxMenu(null);
+                      }}
+                    >
+                      <FolderOpen size={13} />
+                      <span>在文件夹中显示</span>
+                    </button>
+                  ) : null}
+                  {assetName && onSetNoteCoverFromImage ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onMouseDown={keepEditorFocus}
+                      onClick={() => {
+                        onSetNoteCoverFromImage(assetName);
+                        setCtxMenu(null);
+                      }}
+                    >
+                      <ImageIcon size={13} />
+                      <span>设为当前笔记封面</span>
+                    </button>
+                  ) : null}
+                  <span className="block-ctx-label">宽度比例</span>
+                  <span className="block-ctx-move" role="group" aria-label="图片宽度预设">
+                    <button type="button" onMouseDown={keepEditorFocus} onClick={() => runSetImageWidth(0.5)}>
+                      50%
+                    </button>
+                    <button type="button" onMouseDown={keepEditorFocus} onClick={() => runSetImageWidth(0.75)}>
+                      75%
+                    </button>
+                    <button type="button" onMouseDown={keepEditorFocus} onClick={() => runSetImageWidth(1)}>
+                      100%
+                    </button>
+                    <button type="button" onMouseDown={keepEditorFocus} onClick={() => runSetImageWidth(null)}>
+                      原始
+                    </button>
+                  </span>
+                  <span className="block-ctx-label">对齐方式</span>
+                  <span className="block-ctx-move is-3col" role="group" aria-label="图片对齐">
+                    <button
+                      type="button"
+                      className={currentAlign === "left" ? "is-active" : undefined}
+                      title="左对齐"
+                      aria-label="左对齐"
+                      onMouseDown={keepEditorFocus}
+                      onClick={() => runSetImageAlign("left")}
+                    >
+                      <AlignLeft size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      className={currentAlign === "center" ? "is-active" : undefined}
+                      title="居中对齐"
+                      aria-label="居中对齐"
+                      onMouseDown={keepEditorFocus}
+                      onClick={() => runSetImageAlign("center")}
+                    >
+                      <AlignCenter size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      className={currentAlign === "right" ? "is-active" : undefined}
+                      title="右对齐"
+                      aria-label="右对齐"
+                      onMouseDown={keepEditorFocus}
+                      onClick={() => runSetImageAlign("right")}
+                    >
+                      <AlignRight size={14} />
+                    </button>
+                  </span>
+                  <span className="block-ctx-divider" aria-hidden="true" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onMouseDown={keepEditorFocus}
+                    onClick={() => {
+                      dispatchImageNodeAction(ctxMenu.start, "edit-caption");
+                      setCtxMenu(null);
+                    }}
+                  >
+                    <MessageSquareText size={13} />
+                    <span>{caption ? "编辑图注说明" : "添加图注说明"}</span>
+                  </button>
+                  {onReplaceImage ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onMouseDown={keepEditorFocus}
+                      onClick={() => {
+                        onReplaceImage(ctxMenu.start);
+                        setCtxMenu(null);
+                      }}
+                    >
+                      <ImagePlus size={13} />
+                      <span>替换本地图片...</span>
+                    </button>
+                  ) : null}
+                  {onEditImageUrl ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onMouseDown={keepEditorFocus}
+                      onClick={() => {
+                        onEditImageUrl(ctxMenu.start, src);
+                        setCtxMenu(null);
+                      }}
+                    >
+                      <Link2 size={13} />
+                      <span>更换图片链接...</span>
+                    </button>
+                  ) : null}
+                  <span className="block-ctx-divider" aria-hidden="true" />
+                </>
+              );
+            })() : null}
             {ctxMenu.node.type.name === "blockGroup" ? (
               <button type="button" role="menuitem" onMouseDown={keepEditorFocus} onClick={runUngroup}>
                 <Boxes size={13} />
                 <span>取消组合</span>
               </button>
             ) : null}
-            <span className="block-ctx-move" role="group" aria-label="移动区块">
-              <button type="button" title="移到顶部" aria-label="移到顶部" onMouseDown={keepEditorFocus} onClick={() => runMoveBlock("top")}>
-                <ChevronsUp size={14} />
+            {ctxMenu.isTopLevel ? (
+              <>
+                <span className="block-ctx-move" role="group" aria-label="移动区块">
+                  <button type="button" title="移到顶部" aria-label="移到顶部" onMouseDown={keepEditorFocus} onClick={() => runMoveBlock("top")}>
+                    <ChevronsUp size={14} />
+                  </button>
+                  <button type="button" title="上移一格" aria-label="上移一格" onMouseDown={keepEditorFocus} onClick={() => runMoveBlock("up")}>
+                    <ArrowUp size={14} />
+                  </button>
+                  <button type="button" title="下移一格" aria-label="下移一格" onMouseDown={keepEditorFocus} onClick={() => runMoveBlock("down")}>
+                    <ArrowDown size={14} />
+                  </button>
+                  <button type="button" title="移到底部" aria-label="移到底部" onMouseDown={keepEditorFocus} onClick={() => runMoveBlock("bottom")}>
+                    <ChevronsDown size={14} />
+                  </button>
+                </span>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onMouseDown={keepEditorFocus}
+                  onClick={() => {
+                    onPromoteToSubpage({ from: ctxMenu.start, to: ctxMenu.start + ctxMenu.node.nodeSize });
+                    setCtxMenu(null);
+                  }}
+                >
+                  <FileOutput size={13} />
+                  <span>提升为子页面</span>
+                </button>
+              </>
+            ) : null}
+            {ctxMenu.node.type.name !== "image" ? (
+              <button type="button" role="menuitem" onMouseDown={keepEditorFocus} onClick={() => void runCopyBlockText()}>
+                <Copy size={13} />
+                <span>复制块文本</span>
               </button>
-              <button type="button" title="上移一格" aria-label="上移一格" onMouseDown={keepEditorFocus} onClick={() => runMoveBlock("up")}>
-                <ArrowUp size={14} />
-              </button>
-              <button type="button" title="下移一格" aria-label="下移一格" onMouseDown={keepEditorFocus} onClick={() => runMoveBlock("down")}>
-                <ArrowDown size={14} />
-              </button>
-              <button type="button" title="移到底部" aria-label="移到底部" onMouseDown={keepEditorFocus} onClick={() => runMoveBlock("bottom")}>
-                <ChevronsDown size={14} />
-              </button>
-            </span>
-            <button
-              type="button"
-              role="menuitem"
-              onMouseDown={keepEditorFocus}
-              onClick={() => {
-                onPromoteToSubpage({ from: ctxMenu.start, to: ctxMenu.start + ctxMenu.node.nodeSize });
-                setCtxMenu(null);
-              }}
-            >
-              <FileOutput size={13} />
-              <span>提升为子页面</span>
-            </button>
-            <button type="button" role="menuitem" onMouseDown={keepEditorFocus} onClick={() => void runCopyBlockText()}>
-              <Copy size={13} />
-              <span>复制块文本</span>
-            </button>
+            ) : null}
             <button type="button" role="menuitem" onMouseDown={keepEditorFocus} onClick={runDuplicate}>
               <Repeat2 size={13} />
               <span>重复块</span>
             </button>
             <button type="button" role="menuitem" className="block-ctx-danger" onMouseDown={keepEditorFocus} onClick={runRemove}>
               <Trash2 size={13} />
-              <span>删除块</span>
+              <span>{ctxMenu.node.type.name === "image" ? "删除图片" : "删除块"}</span>
             </button>
           </div>
         </div>

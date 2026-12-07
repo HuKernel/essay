@@ -2,13 +2,14 @@ import { memo, useMemo } from "react";
 import { CalendarCheck, Clock, FolderOpen, Hash, Star } from "lucide-react";
 import type { NoteRecord } from "../../shared/types";
 import { formatTime } from "../utils/text";
-import { collectTodayTasks, describeDue, localDateStr } from "../editor/task-item-due";
+import { collectTodayTasks, describeDue, localDateStr, type TodayTaskItem } from "../editor/task-item-due";
 import { requestOpenNote } from "../editor/craft-blocks";
 
 type WorkspaceHomeProps = {
   notes: NoteRecord[];
   activeId: string;
   allTags: string[];
+  todayTasks?: TodayTaskItem[];
   onOpenNote: (id: string) => void;
   onOpenAll: () => void;
   onOpenTag: (tag: string) => void;
@@ -33,7 +34,7 @@ function DocRow({ note, active, onOpen }: { note: NoteRecord; active: boolean; o
 }
 
 export const WorkspaceHome = memo(function WorkspaceHome(props: WorkspaceHomeProps) {
-  const { notes, activeId, allTags, onOpenNote, onOpenAll, onOpenTag } = props;
+  const { notes, activeId, allTags, todayTasks: providedTodayTasks, onOpenNote, onOpenAll, onOpenTag } = props;
 
   const live = useMemo(() => notes.filter((note) => !note.trashedAt), [notes]);
   const recent = useMemo(
@@ -48,7 +49,7 @@ export const WorkspaceHome = memo(function WorkspaceHome(props: WorkspaceHomePro
         .filter((group) => group.notes.length > 0),
     [allTags, live]
   );
-  const todayTasks = useMemo(() => collectTodayTasks(notes), [notes]);
+  const todayTasks = useMemo(() => providedTodayTasks ?? collectTodayTasks(notes), [notes, providedTodayTasks]);
   const localDateKey = localDateStr();
 
   return (

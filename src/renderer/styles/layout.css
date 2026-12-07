@@ -5,7 +5,7 @@
 .app-shell {
   --topbar-h: 48px;
   display: grid;
-  grid-template-columns: 260px minmax(0, 1fr);
+  grid-template-columns: 216px minmax(0, 1fr);
   grid-template-rows: 44px minmax(0, 1fr);
   gap: 0;
   width: 100vw;
@@ -36,7 +36,7 @@
 }
 
 .app-shell.sidebar-collapsed {
-  grid-template-columns: 80px minmax(0, 1fr);
+  grid-template-columns: 64px minmax(0, 1fr);
 }
 
 .sidebar,
@@ -52,7 +52,7 @@
   overflow: hidden;
   /* 全出血导航列：仅靠底色退后，无边框无阴影，文档才是主角 */
   background: var(--panel-bg);
-  padding: 10px 12px 12px;
+  padding: 10px 10px 12px;
 }
 
 .workspace {

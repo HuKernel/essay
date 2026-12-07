@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   CURRENT_PIN_KDF_PARAMS,
   CURRENT_STORAGE_KDF_PARAMS,
+  DEFAULT_QUICK_NEW_HOTKEY,
   DEFAULT_SETTINGS,
   clearStorageKeyCache,
   decodeStoredBytes,
@@ -9,7 +10,9 @@ import {
   getStorageKeyCacheSizeForTest,
   hashPin,
   hashPinScrypt,
+  publicSettings,
   resolveVerifiedPin,
+  sanitizeStoredSettings,
   verifyPin
 } from "../src/main/security";
 
@@ -66,5 +69,23 @@ describe("security helpers", () => {
 
     expect(verifyPin(settings, "2468")).toBe(true);
     expect(resolveVerifiedPin(settings, "2468", null, false)).toBe("2468");
+  });
+
+  it("清洗 quickNewHotkey 与 customUpdateProxy 设置默认值和非法输入", () => {
+    const clean = sanitizeStoredSettings({});
+    expect(clean.quickNewHotkey).toBe(DEFAULT_QUICK_NEW_HOTKEY);
+    expect(clean.customUpdateProxy).toBe("");
+
+    const custom = sanitizeStoredSettings({
+      quickNewHotkey: "CommandOrControl+Shift+N",
+      customUpdateProxy: "https://mirror.example/sub///",
+      privacyPinHash: "secret"
+    });
+    expect(custom.quickNewHotkey).toBe("CommandOrControl+Shift+N");
+    expect(custom.customUpdateProxy).toBe("https://mirror.example/sub/");
+    const pub = publicSettings(custom, null);
+    expect(pub.quickNewHotkey).toBe("CommandOrControl+Shift+N");
+    expect(pub.customUpdateProxy).toBe("https://mirror.example/sub/");
+    expect("privacyPinHash" in pub).toBe(false);
   });
 });

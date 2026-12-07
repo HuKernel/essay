@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { InputRule, Node as TiptapNode, mergeAttributes } from "@tiptap/core";
 import { NodeViewContent, NodeViewWrapper, ReactNodeViewRenderer } from "@tiptap/react";
-import type { NodeViewProps } from "@tiptap/react";
+import type { Editor, NodeViewProps } from "@tiptap/react";
 import { Fragment } from "@tiptap/pm/model";
 import type { Node as ProseMirrorNode, Schema } from "@tiptap/pm/model";
 import { Plugin, PluginKey, Selection, TextSelection } from "@tiptap/pm/state";
@@ -877,6 +877,36 @@ export const CollapsibleBodyExtension = TiptapNode.create({
     };
   }
 });
+
+/** 在给定事务中展开包含目标位置的全部父级折叠块 */
+export function expandCollapsibleAncestors(tr: Transaction, targetPos: number): boolean {
+  const safePos = Math.min(Math.max(targetPos, 0), tr.doc.content.size);
+  const $pos = tr.doc.resolve(safePos);
+  let expanded = false;
+  for (let depth = 1; depth <= $pos.depth; depth += 1) {
+    const ancestor = $pos.node(depth);
+    if (ancestor.type.name === "collapsibleBlock" && ancestor.attrs.open === false) {
+      tr.setNodeMarkup($pos.before(depth), undefined, { ...ancestor.attrs, open: true });
+      expanded = true;
+    }
+  }
+  return expanded;
+}
+
+/** 一键展开或折叠当前文档内所有折叠块 */
+export function setAllCollapsibleBlocksOpen(editor: Editor, open: boolean): boolean {
+  const tr = editor.state.tr;
+  let changed = false;
+  editor.state.doc.descendants((node, pos) => {
+    if (node.type.name === "collapsibleBlock" && (node.attrs.open !== false) !== open) {
+      tr.setNodeMarkup(pos, undefined, { ...node.attrs, open });
+      changed = true;
+    }
+  });
+  if (!changed) return false;
+  editor.view.dispatch(tr);
+  return true;
+}
 
 /** 折叠块相关的三个节点扩展，需一起注册 */
 export const CollapsibleBlockExtensions = [

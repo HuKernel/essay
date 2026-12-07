@@ -1,6 +1,6 @@
 import type { JSONContent } from "@tiptap/react";
 import type { Editor } from "@tiptap/react";
-import type { AppSettings, NoteRecord, RestoreFailure, SettingsUpdatePayload } from "../../shared/types";
+import type { AppSettings, NoteRecord, NoteSummary, RestoreFailure, SettingsUpdatePayload } from "../../shared/types";
 import { BLOCK_MATH, isStandaloneLatex, splitInlineMath } from "../../shared/math-patterns";
 import { FONT_PRESETS, type FontPresetId, type OutlineItem, type SearchSyntax } from "../constants";
 
@@ -273,7 +273,53 @@ export function formatHotkeyEvent(event: React.KeyboardEvent<HTMLInputElement>) 
   return Array.from(new Set(parts)).join("+");
 }
 
-export function settingsPayload(settings: AppSettings, hotkey: string): SettingsUpdatePayload {
+export function noteRecordFromSummary(summary: NoteSummary): NoteRecord {
+  return {
+    ...summary,
+    content: { type: "doc", content: [{ type: "paragraph" }] },
+    html: "",
+    plainText: ""
+  };
+}
+
+/** 刷新全库摘要列表时尽量保留已加载笔记的正文缓存，仅失效变更或指定 ID */
+export function mergeNoteSummariesPreservingLoaded(
+  currentNotes: NoteRecord[],
+  summaries: NoteSummary[],
+  loadedIds: ReadonlySet<string>,
+  invalidateIds?: ReadonlySet<string>
+): { notes: NoteRecord[]; loadedIds: Set<string> } {
+  const existingById = new Map(currentNotes.map((note) => [note.id, note]));
+  const nextLoadedIds = new Set<string>();
+  const nextNotes = summaries.map((summary) => {
+    const existing = existingById.get(summary.id);
+    if (
+      existing &&
+      loadedIds.has(summary.id) &&
+      !invalidateIds?.has(summary.id) &&
+      existing.updatedAt === summary.updatedAt
+    ) {
+      nextLoadedIds.add(summary.id);
+      return { ...existing, ...summary };
+    }
+    return noteRecordFromSummary(summary);
+  });
+  return { notes: nextNotes, loadedIds: nextLoadedIds };
+}
+
+export function countNonWhitespaceChars(text: string): number {
+  let count = 0;
+  for (const ch of text) {
+    if (!/\s/.test(ch)) count += 1;
+  }
+  return count;
+}
+
+export function settingsPayload(
+  settings: AppSettings,
+  hotkey: string,
+  quickNewHotkey?: string
+): SettingsUpdatePayload {
   return {
     hotkey: hotkey.trim() || "CommandOrControl+Alt+J",
     startHidden: settings.startHidden,
@@ -292,7 +338,10 @@ export function settingsPayload(settings: AppSettings, hotkey: string): Settings
     lineWidthAuto: settings.lineWidthAuto,
     lineHeight: settings.lineHeight,
     trashRetentionDays: settings.trashRetentionDays,
-    autoCheckUpdates: settings.autoCheckUpdates !== false
+    autoCheckUpdates: settings.autoCheckUpdates !== false,
+    updateProxyEnabled: settings.updateProxyEnabled !== false,
+    quickNewHotkey: (quickNewHotkey ?? settings.quickNewHotkey)?.trim() || "CommandOrControl+Alt+B",
+    customUpdateProxy: settings.customUpdateProxy?.trim() || ""
   };
 }
 
@@ -308,6 +357,8 @@ export type OpenTask = {
   text: string;
   updatedAt: string;
   taskIndex: number;
+  dueDate?: string | null;
+  scheduledDate?: string | null;
 };
 
 function nodePlainText(node: JSONContent): string {
@@ -328,7 +379,9 @@ export function collectOpenTasks(notes: NoteRecord[]): OpenTask[] {
           noteTitle: note.title || "未命名记录",
           text: nodePlainText(node).trim(),
           updatedAt: note.updatedAt,
-          taskIndex: taskIndex++
+          taskIndex: taskIndex++,
+          dueDate: typeof node.attrs?.dueDate === "string" ? node.attrs.dueDate : null,
+          scheduledDate: typeof node.attrs?.scheduledDate === "string" ? node.attrs.scheduledDate : null
         });
       }
       node.content?.forEach(walk);

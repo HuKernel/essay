@@ -72,7 +72,7 @@ export function CommandPalette({ items, mode = "all", onClose }: CommandPaletteP
             setActiveIndex(0);
           }}
           onKeyDown={onKeyDown}
-          placeholder={mode === "notes" ? "搜索记录或输入拼音首字母..." : "搜索记录、拼音首字母或命令..."}
+          placeholder={mode === "notes" ? "搜索记录或输入拼音首字母..." : "搜索记录、拼音首字母，或输入 > 仅搜命令..."}
           aria-label={mode === "notes" ? "搜索记录" : "搜索记录或命令"}
         />
         <div className="command-palette-list" role="listbox">

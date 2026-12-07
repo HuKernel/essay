@@ -958,6 +958,29 @@ input[type="range"] {
   background: var(--accent-soft-strong);
 }
 
+.toast-bar.is-conflict {
+  bottom: 72px;
+  border-radius: 16px;
+  max-width: min(680px, calc(100vw - 40px));
+}
+
+.toast-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.toast-undo.is-danger {
+  background: var(--danger-soft);
+  color: var(--danger-color);
+}
+
+.toast-undo.is-secondary {
+  background: var(--surface-soft);
+  color: var(--muted-text);
+}
+
 /* ---------- 块引用选择器 ---------- */
 
 .blockref-modal {
@@ -1141,6 +1164,8 @@ input[type="range"] {
 }
 
 .settings-update-actions button.primary:hover:not(:disabled) {
+  border-color: transparent;
+  background: linear-gradient(180deg, var(--accent-color) 0%, var(--accent-strong) 100%);
   color: #ffffff;
   filter: brightness(1.06);
 }
@@ -1277,6 +1302,8 @@ input[type="range"] {
 }
 
 .update-banner-actions button.primary:hover {
+  border-color: transparent;
+  background: linear-gradient(180deg, var(--accent-color) 0%, var(--accent-strong) 100%);
   color: #ffffff;
   filter: brightness(1.06);
 }

@@ -5,11 +5,21 @@ import { describe, expect, it, vi } from "vitest";
 import { buildApplicationMenuTemplate } from "../src/main/app-shell";
 import { DEFAULT_SETTINGS, publicSettings, sanitizeStoredSettings } from "../src/main/security";
 import {
+  buildGitHubReleaseFileUrl,
+  buildGitHubTargetUrl,
   buildReleaseTagUrl,
   createInitialUpdateState,
+  DIRECT_GITHUB_SOURCE,
+  DOMESTIC_UPDATE_MIRRORS,
   formatUpdateError,
+  getUpdateCheckSources,
+  getUpdateDownloadSources,
   GITHUB_LATEST_RELEASE_URL,
-  normalizeReleaseNotes
+  normalizeCustomProxyPrefix,
+  normalizeReleaseNotes,
+  parseAtomLatestRelease,
+  parseLatestReleaseJson,
+  parseLatestReleaseTagJson
 } from "../src/shared/update";
 import { AboutModal } from "../src/renderer/components/AboutModal";
 import { TopBar } from "../src/renderer/components/TopBar";
@@ -46,12 +56,84 @@ describe("应用更新工具与配置", () => {
     expect(formatUpdateError(new Error("sha512 checksum mismatch"))).toContain("校验失败");
   });
 
-  it("设置项默认开启自动检查更新并支持关闭持久化", () => {
+  it("设置项默认开启自动检查更新与国内镜像加速并支持关闭持久化", () => {
     expect(DEFAULT_SETTINGS.autoCheckUpdates).toBe(true);
+    expect(DEFAULT_SETTINGS.updateProxyEnabled).toBe(true);
     expect(sanitizeStoredSettings({}).autoCheckUpdates).toBe(true);
-    const disabled = sanitizeStoredSettings({ autoCheckUpdates: false });
+    expect(sanitizeStoredSettings({}).updateProxyEnabled).toBe(true);
+    const disabled = sanitizeStoredSettings({ autoCheckUpdates: false, updateProxyEnabled: false });
     expect(disabled.autoCheckUpdates).toBe(false);
-    expect(publicSettings(disabled, null).autoCheckUpdates).toBe(false);
+    expect(disabled.updateProxyEnabled).toBe(false);
+    const pub = publicSettings(disabled, null);
+    expect(pub.autoCheckUpdates).toBe(false);
+    expect(pub.updateProxyEnabled).toBe(false);
+  });
+
+  it("按默认国内代理与直连兜底顺序生成检查与下载通道列表并正确拼接 GitHub 地址", () => {
+    const checkSources = getUpdateCheckSources(true);
+    expect(checkSources.length).toBe(DOMESTIC_UPDATE_MIRRORS.length + 1);
+    expect(checkSources[0]?.supportsAtom).toBe(true);
+    expect(checkSources[checkSources.length - 1]).toEqual(DIRECT_GITHUB_SOURCE);
+
+    const downloadSources = getUpdateDownloadSources(true);
+    expect(downloadSources[0]?.id).toBe("ghfast");
+    expect(downloadSources[downloadSources.length - 1]).toEqual(DIRECT_GITHUB_SOURCE);
+
+    expect(getUpdateCheckSources(false)).toEqual([DIRECT_GITHUB_SOURCE]);
+    expect(getUpdateDownloadSources(false)).toEqual([DIRECT_GITHUB_SOURCE]);
+
+    expect(buildGitHubTargetUrl(downloadSources[0], "/HuKernel/essay/releases.atom")).toBe(
+      "https://ghfast.top/https://github.com/HuKernel/essay/releases.atom"
+    );
+    expect(
+      buildGitHubReleaseFileUrl(downloadSources[0], "HuKernel", "essay", "v0.9.130", "suiji-Setup-0.9.130.exe")
+    ).toBe("https://ghfast.top/https://github.com/HuKernel/essay/releases/download/v0.9.130/suiji-Setup-0.9.130.exe");
+    expect(buildGitHubReleaseFileUrl(DIRECT_GITHUB_SOURCE, "HuKernel", "essay", "v0.9.130", "latest.yml")).toBe(
+      "https://github.com/HuKernel/essay/releases/download/v0.9.130/latest.yml"
+    );
+
+    expect(normalizeCustomProxyPrefix("https://custom.proxy.example///")).toBe("https://custom.proxy.example/");
+    expect(normalizeCustomProxyPrefix("ftp://invalid.example")).toBe("");
+    const withCustomCheck = getUpdateCheckSources(true, "https://custom.proxy.example");
+    expect(withCustomCheck[0]?.id).toBe("custom");
+    expect(withCustomCheck[0]?.proxyPrefix).toBe("https://custom.proxy.example/");
+    const withCustomDownload = getUpdateDownloadSources(true, "https://custom.proxy.example/");
+    expect(withCustomDownload[0]?.id).toBe("custom");
+    expect(getUpdateDownloadSources(false, "https://custom.proxy.example/")).toEqual([DIRECT_GITHUB_SOURCE]);
+  });
+
+  it("从 releases.atom XML 与 latest JSON 提取正式版标签和中文更新说明", () => {
+    const atomXml = `
+      <feed>
+        <entry>
+          <id>tag:github.com,2008:Repository/1/v0.9.131-beta.1</id>
+          <link rel="alternate" type="text/html" href="https://github.com/HuKernel/essay/releases/tag/v0.9.131-beta.1"/>
+          <title>v0.9.131-beta.1</title>
+          <content type="html">&lt;p&gt;测试版&lt;/p&gt;</content>
+        </entry>
+        <entry>
+          <id>tag:github.com,2008:Repository/1/v0.9.130</id>
+          <link rel="alternate" type="text/html" href="https://github.com/HuKernel/essay/releases/tag/v0.9.130"/>
+          <title>v0.9.130</title>
+          <content type="html">&lt;ul&gt;&lt;li&gt;默认接入国内代理加速&lt;/li&gt;&lt;li&gt;收窄左侧边栏&lt;/li&gt;&lt;/ul&gt;</content>
+        </entry>
+      </feed>
+    `;
+    const parsedStable = parseAtomLatestRelease(atomXml);
+    expect(parsedStable).toEqual({
+      tag: "v0.9.130",
+      releaseNotes: "• 默认接入国内代理加速\n• 收窄左侧边栏"
+    });
+    expect(parseAtomLatestRelease(atomXml, { allowPrerelease: true })?.tag).toBe("v0.9.131-beta.1");
+    expect(parseLatestReleaseTagJson('{"tag_name":"v0.9.130"}')).toBe("v0.9.130");
+    expect(parseLatestReleaseTagJson("<html>not json</html>")).toBeNull();
+    expect(
+      parseLatestReleaseJson('{"tag_name":"v0.9.131","body":"### 新增功能\\n- **本地图片**：支持右键菜单"}')
+    ).toEqual({
+      tag: "v0.9.131",
+      releaseNotes: "### 新增功能\n- **本地图片**：支持右键菜单"
+    });
+    expect(parseLatestReleaseJson('{"tag_name":"v0.9.131-beta.1","prerelease":true}')).toBeNull();
   });
 
   it("帮助菜单提供检查更新入口并触发回调", () => {
@@ -246,22 +328,55 @@ describe("更新通知 UI 与顶栏状态胶囊", () => {
     expect(host.textContent).toContain("v0.9.127");
     expect(host.textContent).toContain("HuKernel/essay");
 
-    const checkBtn = Array.from(host.querySelectorAll("button")).find((btn) =>
-      btn.textContent?.includes("检查更新")
-    );
+    const checkBtn = Array.from(host.querySelectorAll("button")).find((btn) => btn.textContent?.includes("检查更新"));
     act(() => {
       checkBtn?.click();
     });
     expect(onCheckUpdates).toHaveBeenCalledOnce();
 
-    const shortcutsBtn = Array.from(host.querySelectorAll("button")).find((btn) =>
-      btn.textContent?.includes("快捷键")
-    );
+    const shortcutsBtn = Array.from(host.querySelectorAll("button")).find((btn) => btn.textContent?.includes("快捷键"));
     act(() => {
       shortcutsBtn?.click();
     });
     expect(onClose).toHaveBeenCalledOnce();
     expect(onOpenShortcuts).toHaveBeenCalledOnce();
+
+    act(() => {
+      root.unmount();
+    });
+    host.remove();
+  });
+
+  it("更新横幅在下载阶段展示当前加速通道与速度信息", () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+
+    act(() => {
+      root.render(
+        createElement(UpdateBanner, {
+          updateState: {
+            ...createInitialUpdateState("0.9.130", true),
+            phase: "downloading",
+            latestVersion: "0.9.131",
+            activeMirrorLabel: "国内加速 (ghfast.top)",
+            progressPercent: 42,
+            transferredBytes: 42 * 1024 * 1024,
+            totalBytes: 100 * 1024 * 1024,
+            bytesPerSecond: 8 * 1024 * 1024
+          },
+          visible: true,
+          onCheckAgain: vi.fn(),
+          onDownload: vi.fn(),
+          onInstall: vi.fn(),
+          onOpenRelease: vi.fn(),
+          onDismiss: vi.fn()
+        })
+      );
+    });
+
+    expect(host.textContent).toContain("正在下载新版本 v0.9.131");
+    expect(host.textContent).toContain("国内加速 (ghfast.top)");
 
     act(() => {
       root.unmount();

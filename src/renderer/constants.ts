@@ -74,7 +74,10 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   lineWidthAuto: true,
   lineHeight: 1.8,
   trashRetentionDays: 30,
-  autoCheckUpdates: true
+  autoCheckUpdates: true,
+  updateProxyEnabled: true,
+  quickNewHotkey: "CommandOrControl+Alt+B",
+  customUpdateProxy: ""
 };
 
 export const FORMAT_COLORS: Array<{ id: ColorToken; label: string; swatch: string }> = [

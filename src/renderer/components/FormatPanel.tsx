@@ -15,6 +15,7 @@ import {
   Heading2,
   Heading3,
   Highlighter,
+  Image as ImageIcon,
   Info,
   Italic,
   Link2,
@@ -57,6 +58,7 @@ type FormatPanelProps = {
   customColorInputRef: { current: HTMLInputElement | null };
   onFontPreset: (presetId: FontPresetId) => void;
   onInsertCollapsibleBlock: () => void;
+  onInsertImage?: () => void;
   onInsertImageUrl: () => void;
   onInsertMathBlock: () => void;
   onEditLink: () => void;
@@ -103,6 +105,7 @@ export const FormatPanel = memo(function FormatPanel(props: FormatPanelProps) {
     customColorInputRef,
     onFontPreset,
     onInsertCollapsibleBlock,
+    onInsertImage,
     onInsertImageUrl,
     onInsertMathBlock,
     onEditLink,
@@ -436,6 +439,19 @@ export const FormatPanel = memo(function FormatPanel(props: FormatPanelProps) {
             <Minus size={16} />
             分割线
           </button>
+          {onInsertImage ? (
+            <button
+              type="button"
+              className="format-button"
+              onMouseDown={keepEditorFocus}
+              onClick={onInsertImage}
+              disabled={disabled}
+              title="插入本地图片（支持多选）"
+            >
+              <ImageIcon size={16} />
+              图片
+            </button>
+          ) : null}
           <button
             type="button"
             className="format-button"

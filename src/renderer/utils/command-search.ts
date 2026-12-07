@@ -110,18 +110,21 @@ export function scoreCommandMatch(label: string, rawQuery: string, hint?: string
   return subsequenceScore(compactLabel, query);
 }
 
-export function filterCommandItems<T extends { label: string; hint?: string }>(
+export function filterCommandItems<T extends { label: string; hint?: string; kind?: string }>(
   items: T[],
   query: string,
   limit = 50
 ): T[] {
   const trimmed = query.trim();
-  if (!trimmed) return items.slice(0, limit);
+  const commandOnly = trimmed.startsWith(">");
+  const pool = commandOnly ? items.filter((item) => !item.kind || item.kind === "command") : items;
+  const effectiveQuery = commandOnly ? trimmed.slice(1).trim() : trimmed;
+  if (!effectiveQuery) return pool.slice(0, limit);
 
   const scored: Array<{ item: T; score: number; index: number }> = [];
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i];
-    const score = scoreCommandMatch(item.label, trimmed, item.hint);
+  for (let i = 0; i < pool.length; i++) {
+    const item = pool[i];
+    const score = scoreCommandMatch(item.label, effectiveQuery, item.hint);
     if (score > 0) scored.push({ item, score, index: i });
   }
   scored.sort((a, b) => b.score - a.score || a.index - b.index);

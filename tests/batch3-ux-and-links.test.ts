@@ -89,6 +89,14 @@ describe("command palette fuzzy and pinyin matching", () => {
 
     expect(scoreCommandMatch("新建记录", "新建")).toBeGreaterThan(scoreCommandMatch("打开设置", "dksz"));
     expect(scoreCommandMatch("打开设置", "dksz")).toBeGreaterThan(scoreCommandMatch("打开设置", "Ctrl+,", "Ctrl+,"));
+
+    const mixed: CommandPaletteItem[] = [
+      { id: "note-1", kind: "note", label: "新建项目会议纪要", run: vi.fn() },
+      { id: "cmd-new", kind: "command", label: "新建记录", hint: "Ctrl+N", run: vi.fn() }
+    ];
+    expect(filterCommandItems(mixed, "新建").map((i) => i.id)).toEqual(["cmd-new", "note-1"]);
+    expect(filterCommandItems(mixed, ">").map((i) => i.id)).toEqual(["cmd-new"]);
+    expect(filterCommandItems(mixed, ">xjjl").map((i) => i.id)).toEqual(["cmd-new"]);
   });
 });
 

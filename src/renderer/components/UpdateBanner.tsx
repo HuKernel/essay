@@ -22,6 +22,7 @@ export function UpdateBanner(props: UpdateBannerProps) {
     currentVersion,
     latestVersion,
     releaseNotes,
+    activeMirrorLabel,
     progressPercent,
     transferredBytes,
     totalBytes,
@@ -44,7 +45,7 @@ export function UpdateBanner(props: UpdateBannerProps) {
   } else if (phase === "available") {
     title = `发现新版本 ${versionTag}`;
     subtitle = canAutoUpdate
-      ? `当前版本 v${currentVersion} · 可直接在应用内下载升级`
+      ? `当前版本 v${currentVersion} · 可直接在应用内下载升级${activeMirrorLabel ? `（${activeMirrorLabel}）` : ""}`
       : `当前版本 v${currentVersion} · 当前运行模式请前往 GitHub 下载新版`;
   } else if (phase === "downloading") {
     title = `正在下载新版本 ${versionTag}`;
@@ -55,7 +56,8 @@ export function UpdateBanner(props: UpdateBannerProps) {
           ? formatStorageBytes(transferredBytes)
           : "准备下载...";
     const speedText = bytesPerSecond && bytesPerSecond > 0 ? ` · ${formatStorageBytes(bytesPerSecond)}/s` : "";
-    subtitle = `${percent}% · ${sizeText}${speedText}`;
+    const mirrorText = activeMirrorLabel ? ` · ${activeMirrorLabel}` : "";
+    subtitle = `${percent}% · ${sizeText}${speedText}${mirrorText}`;
   } else if (phase === "downloaded") {
     title = `新版本 ${versionTag} 已准备就绪`;
     subtitle = "点击「立即重启安装」会自动保存当前记录并升级重启。";

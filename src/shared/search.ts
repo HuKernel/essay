@@ -31,6 +31,13 @@ export function needsSubstringFallback(query: string) {
   return /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uac00-\ud7af]/.test(trimmed) || trimmed.length >= 2;
 }
 
+/** FTS5 trigram 分词器原生覆盖 >=3 个字符的子串（含中文），仅当存在 <3 字符短词时需 LIKE 兜底 */
+export function needsTrigramFallback(query: string) {
+  const tokens = splitSearchTokens(query);
+  if (tokens.length === 0) return false;
+  return tokens.some((token) => Array.from(token).length < 3);
+}
+
 /** 从正文提取命中的上下文摘要片段（优先用于搜索结果展示） */
 export function extractMatchSnippet(plainText: string, query: string, maxLength = 96): string {
   const normalized = plainText.replace(/\s+/g, " ").trim();

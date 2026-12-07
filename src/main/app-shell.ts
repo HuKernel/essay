@@ -37,6 +37,7 @@ export function buildApplicationMenuTemplate(callbacks: ShellCallbacks): MenuIte
   ];
 
   const batchExportMenu: MenuItemConstructorOptions[] = [
+    { label: "批量导出 PDF", click: () => callbacks.sendMenu("menu:batch-export", "pdf") },
     { label: "批量导出 Markdown", click: () => callbacks.sendMenu("menu:batch-export", "md") },
     { label: "批量导出 HTML", click: () => callbacks.sendMenu("menu:batch-export", "html") },
     { label: "批量导出 TXT", click: () => callbacks.sendMenu("menu:batch-export", "txt") },

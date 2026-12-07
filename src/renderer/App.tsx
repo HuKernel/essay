@@ -18,17 +18,24 @@ import Highlight from "@tiptap/extension-highlight";
 import TextAlign from "@tiptap/extension-text-align";
 import Typography from "@tiptap/extension-typography";
 import { CodeBlockExtension } from "./editor/code-block";
-import { lowlight } from "./editor/code-highlight";
+import { coreLowlight } from "./editor/code-highlight-core";
 import { BlockRefBlock, PageLinkBlock, requestOpenNote } from "./editor/craft-blocks";
 import { SafeAutolink } from "./safe-link";
 import { getBatchTrashTargets } from "./utils/note-selection";
 import { findMatchesInDoc } from "./utils/find";
 import { computeRemainingTabs, dedupeTabs, type TabCloseScope } from "./utils/tabs";
 import { MathExtensions } from "./math-extension";
-import { removeNoteMetadata, type NoteMetadataKind } from "../shared/note-metadata";
+import { type NoteMetadataKind } from "../shared/note-metadata";
 import { hasMarkdownFence, looksLikeMarkdown, markdownToDoc } from "../shared/markdown-doc";
 import { SHORTCUT_HINTS } from "../shared/shortcuts";
-import type { AppSettings, BackupEntry, BatchExportFormat, NoteRecord, NoteSummary } from "../shared/types";
+import type {
+  AppSettings,
+  BackupEntry,
+  BatchExportFormat,
+  ExternalFileConflict,
+  NoteRecord,
+  NoteSummary
+} from "../shared/types";
 import { GITHUB_LATEST_RELEASE_URL, GITHUB_REPO_NAME, GITHUB_REPO_OWNER, type AppUpdateState } from "../shared/update";
 import {
   DEFAULT_APP_SETTINGS,
@@ -48,13 +55,16 @@ import {
   buildPlainTextBlocks,
   collectOpenTasks,
   collectPlainImageSrcsFromHtml,
+  countNonWhitespaceChars,
   extractOutline,
   findScrollParent,
   getContentPlainText,
   getCurrentFontPresetId,
   isBlankNote,
+  mergeNoteSummariesPreservingLoaded,
   normalizeFolderInput,
   normalizeLinkUrl,
+  noteRecordFromSummary,
   parseSearchSyntax,
   parseTagsInput,
   settingsPayload,
@@ -64,7 +74,12 @@ import {
   type OpenTask
 } from "./utils/text";
 import { BlockFormatExtension, getCurrentBlockFormat } from "./editor/block-format";
-import { CollapsibleBlockExtensions } from "./editor/collapsible-block";
+import {
+  CollapsibleBlockExtensions,
+  expandCollapsibleAncestors,
+  setAllCollapsibleBlocksOpen
+} from "./editor/collapsible-block";
+import { collectTodayTasks, type TodayTaskItem } from "./editor/task-item-due";
 import { CalloutExtension } from "./editor/callout";
 import { FindHighlightExtension, clearFindHighlights, setFindHighlights } from "./editor/find-highlight";
 import {
@@ -105,18 +120,6 @@ const AboutModal = lazy(() =>
 
 type ActiveEditor = NonNullable<ReturnType<typeof useEditor>>;
 
-
-/** 载入笔记内容：重建 EditorState 让撤销历史从载入内容重新开始，
- *  Ctrl+Z 不会把整篇内容撤没、也不会把上一篇笔记的编辑撤销进来 */
-function noteRecordFromSummary(summary: NoteSummary): NoteRecord {
-  return {
-    ...summary,
-    content: { type: "doc", content: [{ type: "paragraph" }] },
-    html: "",
-    plainText: ""
-  };
-}
-
 const docDateFormat = new Intl.DateTimeFormat("zh-CN", {
   year: "numeric",
   month: "2-digit",
@@ -147,6 +150,7 @@ const RECENT_VIEW_WINDOW_MS = 7 * 24 * 60 * 60_000;
 export default function App() {
   const [notes, setNotes] = useState<NoteRecord[]>([]);
   const [loadedNoteIds, setLoadedNoteIds] = useState<Set<string>>(() => new Set());
+  const loadedNoteIdsRef = useRef<Set<string>>(new Set());
   const [activeId, setActiveId] = useState<string>("");
   const [title, setTitle] = useState("");
   const [titleEditing, setTitleEditing] = useState(false);
@@ -160,7 +164,7 @@ export default function App() {
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [isCompactViewport, setIsCompactViewport] = useState(() => window.innerWidth < 980);
-  // 桌面(≥1280) 260px 全侧栏；平板(980-1279) 80px 图标栏；手机(<980) 隐藏浮层
+  // 桌面(≥1280) 216px 全侧栏；平板(980-1279) 64px 图标栏；手机(<980) 隐藏浮层
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => window.innerWidth < 1280);
   const [formatPopoverOpen, setFormatPopoverOpen] = useState(false);
   const [tableBuilderOpen, setTableBuilderOpen] = useState(false);
@@ -186,7 +190,7 @@ export default function App() {
   const [historyEntries, setHistoryEntries] = useState<BackupEntry[]>([]);
   const [historyStatus, setHistoryStatus] = useState("");
   const [outlineItems, setOutlineItems] = useState<OutlineItem[]>([]);
-  const [editorText, setEditorText] = useState("");
+  const [editorCharCount, setEditorCharCount] = useState(0);
   const [tableToolbarVisible, setTableToolbarVisible] = useState(false);
   const [metaEditorOpen, setMetaEditorOpen] = useState(false);
   const [linkDialog, setLinkDialog] = useState<LinkDialogState | null>(null);
@@ -203,7 +207,12 @@ export default function App() {
   const [blockRefPicker, setBlockRefPicker] = useState<{ pos: number } | null>(null);
   const [backlinks, setBacklinks] = useState<Array<{ id: string; title: string; kind: "linked" | "unlinked" }>>([]);
   const [openTasks, setOpenTasks] = useState<OpenTask[]>([]);
-  const [imageUrlDialog, setImageUrlDialog] = useState<{ draft: string } | null>(null);
+  const [todayTasks, setTodayTasks] = useState<TodayTaskItem[]>([]);
+  const [taskSyncNonce, setTaskSyncNonce] = useState(0);
+  const [externalConflict, setExternalConflict] = useState<ExternalFileConflict | null>(null);
+  const [imageUrlDialog, setImageUrlDialog] = useState<
+    { mode: "insert"; draft: string } | { mode: "edit"; pos: number; draft: string } | null
+  >(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [appVersion, setAppVersion] = useState("");
@@ -233,6 +242,31 @@ export default function App() {
   useEffect(() => {
     activeTabIndexRef.current = activeTabIndex;
   }, [activeTabIndex]);
+
+  const markNoteLoaded = useCallback((id: string) => {
+    if (!id || loadedNoteIdsRef.current.has(id)) return;
+    const next = new Set(loadedNoteIdsRef.current);
+    next.add(id);
+    loadedNoteIdsRef.current = next;
+    setLoadedNoteIds(next);
+  }, []);
+
+  const updateNotesFromSummaries = useCallback(
+    (summaries: NoteSummary[], invalidateIds?: ReadonlySet<string>) => {
+      const merged = mergeNoteSummariesPreservingLoaded(
+        notesRef.current,
+        summaries,
+        loadedNoteIdsRef.current,
+        invalidateIds
+      );
+      notesRef.current = merged.notes;
+      loadedNoteIdsRef.current = merged.loadedIds;
+      setNotes(merged.notes);
+      setLoadedNoteIds(merged.loadedIds);
+      return merged.notes;
+    },
+    []
+  );
 
   function pruneTabsByIds(removedIds: Iterable<string>) {
     const removed = new Set(removedIds);
@@ -342,6 +376,7 @@ export default function App() {
     const closedSet = new Set(plan.closedIds);
     const blankIdsToDiscard = plan.closedIds.filter((id) => {
       if (savedActive && savedActive.id === id) return isBlankNote(savedActive);
+      if (!loadedNoteIdsRef.current.has(id)) return false;
       const found = notesRef.current.find((note) => note.id === id);
       return found ? isBlankNote(found) : false;
     });
@@ -355,9 +390,13 @@ export default function App() {
       const discardSet = new Set(blankIdsToDiscard);
       notesRef.current = notesRef.current.filter((note) => !discardSet.has(note.id));
       setNotes((current) => current.filter((note) => !discardSet.has(note.id)));
+      const nextLoaded = new Set(loadedNoteIdsRef.current);
       for (const blankId of blankIdsToDiscard) {
+        nextLoaded.delete(blankId);
         void window.suiji.purgeNote(blankId);
       }
+      loadedNoteIdsRef.current = nextLoaded;
+      setLoadedNoteIds(nextLoaded);
     }
 
     if (plan.activeTabClosed || (activeIdRef.current && closedSet.has(activeIdRef.current))) {
@@ -376,7 +415,7 @@ export default function App() {
     const note = selectedFolder ? await window.suiji.saveNote({ ...created, folder: selectedFolder }) : created;
     notesRef.current = sortNotes([note, ...notesRef.current]);
     setNotes(notesRef.current);
-    setLoadedNoteIds((current) => new Set(current).add(note.id));
+    markNoteLoaded(note.id);
     setViewMode("active");
     openInNewTab(note.id, { skipSave: true });
   }
@@ -436,6 +475,7 @@ export default function App() {
   }
   const [tagRename, setTagRename] = useState<{ from: string; draft: string } | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceImagePosRef = useRef<number | null>(null);
   const coverInputRef = useRef<HTMLInputElement | null>(null);
   const linkInputRef = useRef<HTMLInputElement | null>(null);
   const findInputRef = useRef<HTMLInputElement | null>(null);
@@ -462,7 +502,7 @@ export default function App() {
   const selectTabRef = useRef<(index: number) => void>(() => {});
   const closeTabsWithScopeRef = useRef<(targetIndex: number, scope: TabCloseScope) => Promise<void>>(async () => {});
   const openNewTabRef = useRef<() => Promise<void>>(async () => {});
-  const insertImageRef = useRef<(file: File | undefined, atPos?: number) => Promise<void>>(async () => {});
+  const insertImageRef = useRef<(files: File | File[] | undefined, atPos?: number) => Promise<void>>(async () => {});
   const handleOpenHistoryRef = useRef<() => Promise<void>>(async () => {});
   const handleExportRef = useRef<(format: ExportFormat) => Promise<void>>(async () => {});
   const handleBatchExportRef = useRef<(format: BatchExportFormat) => Promise<void>>(async () => {});
@@ -474,6 +514,10 @@ export default function App() {
     setHotkeyDraft,
     hotkeyStatus,
     setHotkeyStatus,
+    quickNewHotkeyDraft,
+    setQuickNewHotkeyDraft,
+    quickNewHotkeyStatus,
+    setQuickNewHotkeyStatus,
     currentPrivacyPinDraft,
     setCurrentPrivacyPinDraft,
     privacyPinDraft,
@@ -487,12 +531,15 @@ export default function App() {
     openSettings,
     closeSettings,
     handleHotkeyRecord,
+    handleQuickNewHotkeyRecord,
     handleSettingsSave,
     handleBackupAllNotes,
     handleEncryptedBackupAllNotes,
     handleRestoreNotesBackup,
     handleImportEncryptedExport,
     handleImportMarkdown,
+    handleExportSettings,
+    handleImportSettings,
     handleCleanupOrphanAssets,
     handleOpenDataFolder,
     handleChangeDataFolder
@@ -503,12 +550,15 @@ export default function App() {
     saveActive: (options) => saveActiveRef.current(options),
     reloadNotes,
     reloadNotesAfterExternalImport,
-    onImportedMarkdownNotes: (loaded, importedId) => {
-      setNotes(loaded);
+    onImportedMarkdownNotes: (summaries, importedId) => {
+      updateNotesFromSummaries(summaries, new Set([importedId]));
       setActiveId(importedId);
+      setEditorReloadNonce((nonce) => nonce + 1);
       setViewMode("active");
     },
     onDataFolderLocked: () => {
+      loadedNoteIdsRef.current = new Set();
+      setLoadedNoteIds(new Set());
       setNotes([]);
       setActiveId("");
       setPrivacyLocked(true);
@@ -518,6 +568,9 @@ export default function App() {
     },
     onDataFolderUnlocked: (createdFirst) => {
       if (createdFirst) {
+        const nextLoaded = new Set([createdFirst.id]);
+        loadedNoteIdsRef.current = nextLoaded;
+        setLoadedNoteIds(nextLoaded);
         setNotes([createdFirst]);
         setActiveId(createdFirst.id);
       }
@@ -602,7 +655,7 @@ export default function App() {
       HrVariantExtension,
       PageBreakExtension,
       BlockGroupExtension,
-      CodeBlockExtension.configure({ lowlight, defaultLanguage: null }),
+      CodeBlockExtension.configure({ lowlight: coreLowlight, defaultLanguage: null }),
       BlockFormatExtension,
       InteractiveBlocksExtension,
       FindHighlightExtension,
@@ -671,10 +724,10 @@ export default function App() {
         if (!clipboardData) return false;
         // 图片文件优先走落盘通道，必须在 tiptap 默认 HTML 解析之前拦截，
         // 否则 Chromium 会把剪贴板图片以 data: URI 内联进文档
-        const imageFile = Array.from(clipboardData.files).find((item) => item.type.startsWith("image/"));
-        if (imageFile) {
+        const imageFiles = Array.from(clipboardData.files).filter((item) => item.type.startsWith("image/"));
+        if (imageFiles.length > 0) {
           event.preventDefault();
-          void insertImageRef.current(imageFile);
+          void insertImageRef.current(imageFiles);
           return true;
         }
         const text = clipboardData.getData("text/plain") ?? "";
@@ -691,11 +744,26 @@ export default function App() {
         const plainImageSrcs = collectPlainImageSrcsFromHtml(html);
         if (plainImageSrcs.length) {
           event.preventDefault();
-          for (const src of plainImageSrcs) {
-            view.dispatch(
-              view.state.tr.replaceSelectionWith(view.state.schema.nodes.image.create({ src })).scrollIntoView()
-            );
-          }
+          void (async () => {
+            for (const rawSrc of plainImageSrcs) {
+              let src = rawSrc;
+              if (rawSrc.startsWith("data:image/")) {
+                const match = rawSrc.match(/^data:image\/([a-z0-9.+-]+)(?:;[^,]*)?,/i);
+                const ext = (match?.[1] || "png").toLowerCase().replace("jpeg", "jpg").replace("svg+xml", "svg");
+                try {
+                  const data = await (await fetch(rawSrc)).arrayBuffer();
+                  src = await window.suiji.saveImageAsset({ data, ext });
+                } catch {
+                  src = rawSrc;
+                }
+              }
+              if (!view.isDestroyed) {
+                view.dispatch(
+                  view.state.tr.replaceSelectionWith(view.state.schema.nodes.image.create({ src })).scrollIntoView()
+                );
+              }
+            }
+          })();
           return true;
         }
         const segments = splitPastedMath(text);
@@ -732,11 +800,11 @@ export default function App() {
       handleDrop: (view, event) => {
         const dataTransfer = event.dataTransfer;
         if (!dataTransfer) return false;
-        const imageFile = Array.from(dataTransfer.files).find((item) => item.type.startsWith("image/"));
-        if (!imageFile) return false;
+        const imageFiles = Array.from(dataTransfer.files).filter((item) => item.type.startsWith("image/"));
+        if (imageFiles.length === 0) return false;
         event.preventDefault();
         const pos = view.posAtCoords({ left: event.clientX, top: event.clientY });
-        void insertImageRef.current(imageFile, pos?.pos);
+        void insertImageRef.current(imageFiles, pos?.pos);
         return true;
       }
     },
@@ -751,14 +819,15 @@ export default function App() {
       setTableToolbarVisible(instance.isActive("table") && !activeNoteTrashedRef.current);
       window.requestAnimationFrame(() => syncCurrentEditorBlock(instance));
     },
-    onUpdate: ({ editor: instance }) => {
+    onUpdate: ({ editor: instance, transaction }) => {
+      if (transaction.getMeta("suijiHighlightRefresh")) return;
       markDirty();
       setTableToolbarVisible(instance.isActive("table") && !activeNoteTrashedRef.current);
       if (outlineTimerRef.current) window.clearTimeout(outlineTimerRef.current);
       outlineTimerRef.current = window.setTimeout(() => {
         if (instance.isDestroyed) return;
         const content = instance.getJSON();
-        setEditorText(getContentPlainText(content));
+        setEditorCharCount(countNonWhitespaceChars(getContentPlainText(content)));
         setOutlineItems(extractOutline(instance));
         outlineTimerRef.current = null;
       }, 500);
@@ -912,7 +981,10 @@ export default function App() {
     const loadedSettings = await window.suiji.getSettings();
     setSettings(loadedSettings);
     setHotkeyDraft(loadedSettings.hotkey);
+    setQuickNewHotkeyDraft(loadedSettings.quickNewHotkey);
     if (loadedSettings.storageEncrypted && !loadedSettings.storageUnlocked) {
+      loadedNoteIdsRef.current = new Set();
+      setLoadedNoteIds(new Set());
       setNotes([]);
       setActiveId("");
       setPrivacyLocked(true);
@@ -927,11 +999,13 @@ export default function App() {
       nextNotes = [created];
       nextLoadedIds = new Set([created.id]);
     }
+    notesRef.current = nextNotes;
+    loadedNoteIdsRef.current = nextLoadedIds;
     setNotes(nextNotes);
     setLoadedNoteIds(nextLoadedIds);
     setActiveId((current) => current || nextNotes[0]?.id || "");
     setPrivacyLocked(false);
-  }, [setHotkeyDraft]);
+  }, [setHotkeyDraft, setQuickNewHotkeyDraft]);
 
   useEffect(() => {
     void loadNotes();
@@ -965,28 +1039,35 @@ export default function App() {
   }, [notes]);
 
   useEffect(() => {
+    loadedNoteIdsRef.current = loadedNoteIds;
+  }, [loadedNoteIds]);
+
+  useEffect(() => {
     if (!activeId || loadedNoteIds.has(activeId)) return;
     let canceled = false;
     void window.suiji.readNote(activeId).then(
       (note) => {
         if (canceled) return;
-        setNotes((current) => current.some((item) => item.id === note.id) ? current.map((item) => (item.id === note.id ? note : item)) : current);
-        setLoadedNoteIds((current) => new Set(current).add(note.id));
+        setNotes((current) =>
+          current.some((item) => item.id === note.id)
+            ? current.map((item) => (item.id === note.id ? note : item))
+            : current
+        );
+        markNoteLoaded(note.id);
       },
       () => {
         if (canceled) return;
         setNotes((current) => current.filter((item) => item.id !== activeId));
-        setLoadedNoteIds((current) => {
-          const next = new Set(current);
-          next.delete(activeId);
-          return next;
-        });
+        const next = new Set(loadedNoteIdsRef.current);
+        next.delete(activeId);
+        loadedNoteIdsRef.current = next;
+        setLoadedNoteIds(next);
       }
     );
     return () => {
       canceled = true;
     };
-  }, [activeId, loadedNoteIds]);
+  }, [activeId, loadedNoteIds, markNoteLoaded]);
 
   // 离开一条笔记后（切换/新建/恢复会话等任何改变当前笔记的入口）：
   // 若它自始至终没有任何内容且未作为多标签页保留，直接物理清除
@@ -997,9 +1078,13 @@ export default function App() {
     if (!prevId || prevId === activeId) return;
     if (tabsRef.current.length > 1 && tabsRef.current.includes(prevId)) return;
     const prev = notesRef.current.find((note) => note.id === prevId);
-    if (!prev || !isBlankNote(prev)) return;
+    if (!prev || !loadedNoteIdsRef.current.has(prevId) || !isBlankNote(prev)) return;
     void window.suiji.purgeNote(prevId).then(() => {
       setNotes((current) => current.filter((note) => note.id !== prevId));
+      const next = new Set(loadedNoteIdsRef.current);
+      next.delete(prevId);
+      loadedNoteIdsRef.current = next;
+      setLoadedNoteIds(next);
     });
   }, [activeId]);
 
@@ -1066,7 +1151,7 @@ export default function App() {
     setFindIndex(0);
     setLinkDialog(null);
     clearFindHighlights(editor);
-    setEditorText(getContentPlainText(activeNote.content));
+    setEditorCharCount(countNonWhitespaceChars(getContentPlainText(activeNote.content)));
     setOutlineItems(extractOutline(editor));
     setTableToolbarVisible(editor.isActive("table") && !activeNote.trashedAt);
     refreshEditorUi(editor);
@@ -1138,8 +1223,8 @@ export default function App() {
   useEffect(() => {
     const dispose = window.suiji.onNotesReload((id) => {
       void (async () => {
-        const loaded = await window.suiji.listNotes();
-        setNotes(loaded);
+        const summaries = await window.suiji.listNoteSummaries();
+        const loaded = updateNotesFromSummaries(summaries, id ? new Set([id]) : undefined);
         if (id) {
           // 同一条笔记重新加载时 id 不变，显式触发编辑器内容刷新
           setEditorReloadNonce((nonce) => nonce + 1);
@@ -1154,7 +1239,7 @@ export default function App() {
       })();
     });
     return dispose;
-  }, []);
+  }, [updateNotesFromSummaries]);
 
   // 应用内更新状态订阅（GitHub Releases 发现新版 / 下载进度 / 就绪提示）
   useEffect(() => {
@@ -1178,11 +1263,13 @@ export default function App() {
       setManualUpdateBannerOpen(true);
     });
     const disposeAbout = window.suiji.onOpenAbout?.(() => setAboutOpen(true));
+    const disposeConflict = window.suiji.onExternalConflict?.((payload) => setExternalConflict(payload));
     return () => {
       active = false;
       disposeState?.();
       disposeMenu?.();
       disposeAbout?.();
+      disposeConflict?.();
     };
   }, []);
 
@@ -1255,12 +1342,12 @@ export default function App() {
     void (async () => {
       const ids = await window.suiji.consumeOpenFiles();
       if (!ids.length) return;
-      const loaded = await window.suiji.listNotes();
-      setNotes(loaded);
+      const summaries = await window.suiji.listNoteSummaries();
+      updateNotesFromSummaries(summaries, new Set(ids));
       setEditorReloadNonce((nonce) => nonce + 1);
       setActiveId(ids[ids.length - 1]);
     })();
-  }, []);
+  }, [updateNotesFromSummaries]);
 
   // 子页面卡片 / 块引用卡片点击打开对应笔记（NodeView 派发全局事件）
   selectNoteRef.current = (id: string) => void handleSelectNote(id);
@@ -1400,6 +1487,8 @@ export default function App() {
         const saved = await window.suiji.saveNote(snapshot);
         // 原位替换，避免自动保存 updatedAt 变化导致编辑中的笔记在列表里跳位
         setNotes((current) => current.map((note) => (note.id === saved.id ? saved : note)));
+        markNoteLoaded(saved.id);
+        setTaskSyncNonce((nonce) => nonce + 1);
         if (activeIdRef.current === saved.id) {
           setSaveState(revisionRef.current === revisionAtStart ? "saved" : "dirty");
         }
@@ -1539,14 +1628,13 @@ export default function App() {
   const searchSyntax = useMemo(() => parseSearchSyntax(query), [query]);
   const searchKeyword = searchSyntax.text;
   const ftsMatchedIdSet = useMemo(() => (ftsMatchedIds ? new Set(ftsMatchedIds) : null), [ftsMatchedIds]);
-  const editorStats = useMemo(() => {
-    const compact = editorText.replace(/\s+/g, "");
-    const chars = Array.from(compact).length;
-    return {
-      chars,
-      readingMinutes: chars ? Math.max(1, Math.ceil(chars / 500)) : 0
-    };
-  }, [editorText]);
+  const editorStats = useMemo(
+    () => ({
+      chars: editorCharCount,
+      readingMinutes: editorCharCount ? Math.max(1, Math.ceil(editorCharCount / 500)) : 0
+    }),
+    [editorCharCount]
+  );
   const metaTagsPreview = useMemo(() => parseTagsInput(tagsDraft), [tagsDraft]);
   const folderPreview = folderDraft.trim();
   const editorDisabled = Boolean(activeNote?.trashedAt);
@@ -1625,15 +1713,17 @@ export default function App() {
   const allFolders = useMemo(() => JSON.parse(allFoldersKey) as string[], [allFoldersKey]);
 
   useEffect(() => {
-    if (viewMode !== "tasks") return;
+    if (viewMode !== "tasks" && viewMode !== "calendar" && centerView !== "home") return;
     let canceled = false;
     void window.suiji.listTaskNotes().then((taskNotes) => {
-      if (!canceled) setOpenTasks(collectOpenTasks(taskNotes));
+      if (canceled) return;
+      setOpenTasks(collectOpenTasks(taskNotes));
+      setTodayTasks(collectTodayTasks(taskNotes));
     });
     return () => {
       canceled = true;
     };
-  }, [viewMode]);
+  }, [centerView, taskSyncNonce, viewMode]);
 
   useEffect(() => {
     if (!infoPanelOpen || !activeNote) {
@@ -1652,15 +1742,14 @@ export default function App() {
   useEffect(() => {
     if (!blockRefPicker) return;
     let canceled = false;
-    void window.suiji.listNotes().then((loaded) => {
+    void window.suiji.listNoteSummaries().then((summaries) => {
       if (canceled) return;
-      setNotes(sortNotes(loaded));
-      setLoadedNoteIds(new Set(loaded.map((note) => note.id)));
+      updateNotesFromSummaries(summaries);
     });
     return () => {
       canceled = true;
     };
-  }, [blockRefPicker]);
+  }, [blockRefPicker, updateNotesFromSummaries]);
 
   function focusEditorSoon() {
     const instance = editor;
@@ -1692,8 +1781,8 @@ export default function App() {
   }
 
   async function reloadNotes(selectMode = viewMode) {
-    const loaded = await window.suiji.listNotes();
-    setNotes(loaded);
+    const summaries = await window.suiji.listNoteSummaries();
+    const loaded = updateNotesFromSummaries(summaries);
     const stillVisible = firstVisibleNote(
       loaded.filter((note) => note.id === activeId),
       selectMode
@@ -1704,28 +1793,26 @@ export default function App() {
   }
 
   async function reloadNotesAfterExternalImport(preferredId?: string) {
-    const loadedNotes = await window.suiji.listNotes();
-    let nextNotes = loadedNotes;
+    const summaries = await window.suiji.listNoteSummaries();
+    const invalidate = new Set<string>();
+    if (preferredId) invalidate.add(preferredId);
+    if (activeIdRef.current) invalidate.add(activeIdRef.current);
+    let nextNotes = updateNotesFromSummaries(summaries, invalidate);
     if (nextNotes.length === 0) {
       const created = await window.suiji.createNote();
+      const singleLoaded = new Set([created.id]);
+      notesRef.current = [created];
+      loadedNoteIdsRef.current = singleLoaded;
+      setNotes([created]);
+      setLoadedNoteIds(singleLoaded);
       nextNotes = [created];
     }
     const nextActive =
       (preferredId ? nextNotes.find((note) => note.id === preferredId) : null) ??
-      nextNotes.find((note) => note.id === activeId) ??
+      nextNotes.find((note) => note.id === activeIdRef.current) ??
       nextNotes[0];
-    setNotes(nextNotes);
     setActiveId(nextActive?.id || "");
-    if (nextActive && editor) {
-      setTitle(nextActive.title);
-      setTagsDraft(nextActive.tags.join(", "));
-      setFolderDraft(nextActive.folder);
-      setEditorReloadNonce((nonce) => nonce + 1);
-      setEditorText(getContentPlainText(nextActive.content));
-      setOutlineItems(extractOutline(editor));
-      revisionRef.current = 0;
-      setSaveState("saved");
-    }
+    setEditorReloadNonce((nonce) => nonce + 1);
   }
 
   function findText(query = findQuery) {
@@ -1825,17 +1912,64 @@ export default function App() {
     });
   }
 
-  async function handleInsertImage(file: File | undefined, atPos?: number) {
-    if (!editor || !file) return;
-    if (!file.type.startsWith("image/")) return;
+  function triggerInsertLocalImage(replacePos?: number) {
+    replaceImagePosRef.current = typeof replacePos === "number" ? replacePos : null;
+    imageInputRef.current?.click();
+  }
+
+  async function handleInsertImage(input: File | File[] | undefined, atPos?: number) {
+    if (!editor || !input) return;
+    const files = (Array.isArray(input) ? input : [input]).filter((file) => file.type.startsWith("image/"));
+    if (files.length === 0) {
+      replaceImagePosRef.current = null;
+      return;
+    }
+
+    const replacePos = replaceImagePosRef.current;
+    replaceImagePosRef.current = null;
+    if (typeof replacePos === "number") {
+      const file = files[0];
+      const src = await saveImageFileToAsset(file);
+      editor
+        .chain()
+        .focus()
+        .command(({ tr, state }) => {
+          const target = state.doc.nodeAt(replacePos);
+          if (!target || target.type.name !== "image") return false;
+          tr.setNodeMarkup(replacePos, undefined, { ...target.attrs, src, alt: file.name });
+          return true;
+        })
+        .run();
+      markDirty();
+      return;
+    }
+
     // 图片落盘到 attachments/，文档里只存 asset 引用，避免 base64 撑爆文档和数据库
-    const src = await saveImageFileToAsset(file);
+    const uploaded: Array<{ type: "image"; attrs: { src: string; alt: string } }> = [];
+    for (const file of files) {
+      const src = await saveImageFileToAsset(file);
+      uploaded.push({ type: "image", attrs: { src, alt: file.name } });
+    }
     if (typeof atPos === "number") {
-      editor.chain().focus().insertContentAt(atPos, { type: "image", attrs: { src, alt: file.name } }).run();
+      editor.chain().focus().insertContentAt(atPos, uploaded).run();
     } else {
-      editor.chain().focus().setImage({ src, alt: file.name }).run();
+      editor.chain().focus().insertContent(uploaded).run();
     }
     markDirty();
+  }
+
+  async function handleSaveImageAs(src: string, suggestedName?: string) {
+    try {
+      const savedPath = await window.suiji.saveImageAssetAs({ src, suggestedName });
+      if (savedPath) showToast(`图片已保存到：${savedPath}`);
+    } catch (error) {
+      showToast(`保存图片失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  async function handleRevealImageAsset(src: string) {
+    const ok = await window.suiji.revealImageAsset(src);
+    if (!ok) showToast("未能定位本地图片文件");
   }
 
   async function saveImageFileToAsset(file: File) {
@@ -1852,6 +1986,18 @@ export default function App() {
   }
 
   async function handleCreate() {
+    const active = activeIdRef.current ? notesRef.current.find((note) => note.id === activeIdRef.current) : null;
+    if (
+      tabsRef.current.length <= 1 &&
+      active &&
+      loadedNoteIdsRef.current.has(active.id) &&
+      isBlankNote(active)
+    ) {
+      setViewMode("active");
+      setCenterView("reader");
+      focusEditorSoon();
+      return;
+    }
     await openNewTab();
   }
 
@@ -1918,8 +2064,8 @@ export default function App() {
   }
 
   async function refreshNotesPreservingActive() {
-    const loaded = await window.suiji.listNotes();
-    setNotes(loaded);
+    const summaries = await window.suiji.listNoteSummaries();
+    const loaded = updateNotesFromSummaries(summaries);
     // 只刷新当前列表数据；当前记录被移入回收站时清空 active，不留下可编辑的幽灵记录
     const current = loaded.find((note) => note.id === activeIdRef.current);
     if (!current || current.trashedAt) setActiveId("");
@@ -1967,10 +2113,10 @@ export default function App() {
   }
 
   async function hydrateNoteForEdit(note: NoteRecord) {
-    if (loadedNoteIds.has(note.id)) return note;
+    if (loadedNoteIdsRef.current.has(note.id)) return note;
     const full = await window.suiji.readNote(note.id);
     setNotes((current) => current.map((item) => (item.id === full.id ? full : item)));
-    setLoadedNoteIds((current) => new Set(current).add(full.id));
+    markNoteLoaded(full.id);
     return full;
   }
 
@@ -2008,6 +2154,7 @@ export default function App() {
       title: "未命名子页面",
       parentId: activeId || null
     });
+    markNoteLoaded(child.id);
     setNotes((current) => sortNotes([child, ...current.filter((item) => item.id !== child.id)]));
     editor.chain().focus().insertContent({ type: "pageLink", attrs: { noteId: child.id, title: child.title } }).run();
   }
@@ -2115,6 +2262,7 @@ export default function App() {
       html: "",
       plainText: getContentPlainText(content)
     });
+    markNoteLoaded(saved.id);
     setNotes((current) => sortNotes([saved, ...current]));
     editor
       .chain()
@@ -2126,6 +2274,7 @@ export default function App() {
 
   async function handleRestoreNote(id: string) {
     const restored = await window.suiji.restoreNote(id);
+    markNoteLoaded(restored.id);
     setNotes((current) => sortNotes([restored, ...current.filter((note) => note.id !== restored.id)]));
     setActiveId(restored.id);
     setViewMode("active");
@@ -2180,11 +2329,7 @@ export default function App() {
       icon: "trash",
       onConfirm: async () => {
         await saveActive({ skipClean: true });
-        const currentNotes = await window.suiji.listNotes();
-        for (const note of currentNotes) {
-          if (kind === "tag" ? !note.tags.includes(value) : note.folder !== value) continue;
-          await window.suiji.saveNote(removeNoteMetadata(note, kind, value));
-        }
+        await window.suiji.removeMetadata(kind, value);
         const loaded = await reloadNotes();
         const nextActive = loaded.find((note) => note.id === activeIdRef.current);
         if (nextActive) {
@@ -2234,10 +2379,12 @@ export default function App() {
     const source = await hydrateNoteForEdit(note);
     const content = toggleTaskAtIndex(source.content, task.taskIndex);
     const saved = await window.suiji.saveNote({ ...source, content, plainText: getContentPlainText(content) });
+    markNoteLoaded(saved.id);
     setNotes((current) => current.map((item) => (item.id === saved.id ? saved : item)));
+    setTaskSyncNonce((nonce) => nonce + 1);
     if (activeIdRef.current === saved.id && editor) {
       setEditorReloadNonce((nonce) => nonce + 1);
-      setEditorText(getContentPlainText(saved.content));
+      setEditorCharCount(countNonWhitespaceChars(getContentPlainText(saved.content)));
       setOutlineItems(extractOutline(editor));
     }
   }
@@ -2246,32 +2393,42 @@ export default function App() {
     return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
   }
 
-  async function openDailyNote() {
-    const today = localDateStr();
-    const existing = notesRef.current.find((note) => !note.trashedAt && note.title === today);
+  async function openDailyNote(targetDate?: string) {
+    const dayKey = targetDate || localDateStr();
+    const existing = notesRef.current.find((note) => !note.trashedAt && note.title === dayKey);
     if (existing) {
       setViewMode("active");
+      setCenterView("reader");
       void handleSelectNote(existing.id);
       return;
     }
     if ((await saveActive({ skipClean: true })) === null) return;
     const created = await window.suiji.createNote();
-    const note = await window.suiji.saveNote({ ...created, title: today });
+    const note = await window.suiji.saveNote({ ...created, title: dayKey });
+    markNoteLoaded(note.id);
     setNotes((current) => sortNotes([note, ...current]));
     setViewMode("active");
+    setCenterView("reader");
     setActiveId(note.id);
   }
 
   function substituteTemplateVars(node: JSONContent): JSONContent {
     const now = new Date();
+    const weekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
     const vars: Record<string, string> = {
       title: title || "未命名记录",
       date: localDateStr(now),
-      time: `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`
+      time: `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`,
+      weekday: weekdays[now.getDay()],
+      folder: normalizeFolderInput(folderDraft) || "未分类",
+      tags: parseTagsInput(tagsDraft).join(", ")
     };
     const walk = (n: JSONContent): JSONContent => ({
       ...n,
-      text: typeof n.text === "string" ? n.text.replace(/\{\{(title|date|time)\}\}/g, (_m, k) => vars[k]) : n.text,
+      text:
+        typeof n.text === "string"
+          ? n.text.replace(/\{\{(title|date|time|weekday|folder|tags)\}\}/g, (_m, k) => vars[k])
+          : n.text,
       content: n.content?.map(walk)
     });
     return walk(node);
@@ -2309,21 +2466,55 @@ export default function App() {
       { id: "new-tab", kind: "command", label: "新建标签页", hint: SHORTCUT_HINTS.newTab, run: () => void openNewTab() },
       { id: "find", kind: "command", label: "文档内查找", hint: SHORTCUT_HINTS.find, run: () => openFindPanel(false) },
       { id: "replace", kind: "command", label: "查找并替换", hint: SHORTCUT_HINTS.replace, run: () => openFindPanel(true) },
+      { id: "home", kind: "command", label: "打开工作空间主页", run: () => setCenterView("home") },
       { id: "theme", kind: "command", label: settings?.theme === "dark" ? "切换到浅色模式" : "切换到深色模式", run: () => void toggleTheme() },
+      { id: "always-on-top", kind: "command", label: settings?.alwaysOnTop ? "取消窗口置顶" : "窗口置顶", run: () => void toggleAlwaysOnTop() },
       { id: "sidebar", kind: "command", label: sidebarCollapsed ? "展开侧边栏" : "收起侧边栏", run: () => setSidebarCollapsed((c) => !c) },
       { id: "info-panel", kind: "command", label: infoPanelOpen ? "关闭信息与反向链接面板" : "打开信息与反向链接面板", run: () => setInfoPanelOpen((c) => !c) },
+      {
+        id: "expand-collapsibles",
+        kind: "command",
+        label: "展开当前文档全部折叠块",
+        run: () => {
+          if (editor) {
+            setAllCollapsibleBlocksOpen(editor, true);
+            focusEditorSoon();
+          }
+        }
+      },
+      {
+        id: "collapse-collapsibles",
+        kind: "command",
+        label: "收起当前文档全部折叠块",
+        run: () => {
+          if (editor) {
+            setAllCollapsibleBlocksOpen(editor, false);
+            focusEditorSoon();
+          }
+        }
+      },
       { id: "history", kind: "command", label: "当前记录的历史版本", run: () => void handleOpenHistory() },
       { id: "export-md", kind: "command", label: "导出当前记录为 Markdown", run: () => void handleExport("md") },
+      { id: "export-html", kind: "command", label: "导出当前记录为 HTML", run: () => void handleExport("html") },
       { id: "export-pdf", kind: "command", label: "导出当前记录为 PDF", run: () => void handleExport("pdf") },
       { id: "settings", kind: "command", label: "打开设置", hint: SHORTCUT_HINTS.settings, run: () => openSettings() },
       { id: "focus", kind: "command", label: focusMode ? "退出专注模式" : "进入专注模式", hint: SHORTCUT_HINTS.focusMode, run: () => toggleFocusMode() },
       { id: "shortcuts", kind: "command", label: "快捷键总览", hint: SHORTCUT_HINTS.shortcuts, run: () => setShortcutsOpen(true) },
-      { id: "daily", kind: "command", label: "每日笔记（打开/创建今日）", run: () => void openDailyNote() }
+      { id: "insert-image", kind: "command", label: "插入本地图片", run: () => triggerInsertLocalImage() },
+      {
+        id: "insert-image-url",
+        kind: "command",
+        label: "插入网络图片链接",
+        run: () => setImageUrlDialog({ mode: "insert", draft: "" })
+      },
+      { id: "daily", kind: "command", label: "每日笔记（打开/创建今日）", run: () => void openDailyNote() },
+      { id: "check-updates", kind: "command", label: "检查应用更新", run: () => void handleCheckUpdates(true) }
     ];
     const views: CommandPaletteItem[] = (
       [
         ["active", "视图：记录"],
         ["tasks", "视图：待办"],
+        ["calendar", "视图：日历"],
         ["favorites", "视图：收藏"],
         ["archive", "视图：归档"],
         ["trash", "视图：回收站"],
@@ -2335,7 +2526,8 @@ export default function App() {
       label,
       run: () => {
         setViewMode(mode);
-        if (mode !== "tasks") {
+        setCenterView("list");
+        if (mode !== "tasks" && mode !== "calendar") {
           const next = firstVisibleNote(notesRef.current, mode);
           if (next) setActiveId(next.id);
         }
@@ -2351,7 +2543,7 @@ export default function App() {
       }));
     return [...commands, ...views, ...templateItems, ...noteItems];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [paletteOpen, notes, settings?.theme, focusMode, sidebarCollapsed, infoPanelOpen, noteItems]);
+  }, [paletteOpen, notes, settings?.theme, settings?.alwaysOnTop, focusMode, sidebarCollapsed, infoPanelOpen, noteItems]);
 
   async function handleExport(format: ExportFormat) {
     await saveActive({ skipClean: true });
@@ -2391,8 +2583,23 @@ export default function App() {
   function jumpToOutline(item: OutlineItem) {
     if (!editor) return;
     const targetPos = Math.min(item.pos + 1, editor.state.doc.content.size);
-    editor.chain().focus().setTextSelection(targetPos).scrollIntoView().run();
-    revealEditorPosition(targetPos);
+    const tr = editor.state.tr;
+    let expanded = expandCollapsibleAncestors(tr, targetPos);
+    const $pos = editor.state.doc.resolve(targetPos);
+    for (let depth = 1; depth <= $pos.depth; depth += 1) {
+      if ($pos.node(depth).type.name === "codeBlock") {
+        window.dispatchEvent(new CustomEvent("suiji:expand-code-block", { detail: { pos: $pos.before(depth) } }));
+        expanded = true;
+      }
+    }
+    tr.setSelection(TextSelection.create(tr.doc, targetPos));
+    editor.view.dispatch(tr);
+    editor.commands.focus();
+    if (expanded) {
+      window.requestAnimationFrame(() => revealEditorPosition(targetPos));
+    } else {
+      revealEditorPosition(targetPos);
+    }
   }
 
   async function handleOpenHistory() {
@@ -2420,21 +2627,49 @@ export default function App() {
       icon: "history",
       onConfirm: async () => {
         const restored = await window.suiji.restoreNoteBackup(activeNote.id, entry.fileName);
+        markNoteLoaded(restored.id);
         setNotes((current) => sortNotes([restored, ...current.filter((note) => note.id !== restored.id)]));
         setActiveId(restored.id);
         setTitle(restored.title);
         setTagsDraft(restored.tags.join(", "));
         setFolderDraft(restored.folder);
-      if (editor) {
-        setEditorReloadNonce((nonce) => nonce + 1);
-        setEditorText(getContentPlainText(restored.content));
-        setOutlineItems(extractOutline(editor));
-      }
+        if (editor) {
+          setEditorReloadNonce((nonce) => nonce + 1);
+          setEditorCharCount(countNonWhitespaceChars(getContentPlainText(restored.content)));
+          setOutlineItems(extractOutline(editor));
+        }
         revisionRef.current = 0;
         setSaveState("saved");
         setHistoryOpen(false);
       }
     });
+  }
+
+  async function handleResolveExternalConflict(action: "reload" | "overwrite") {
+    const conflict = externalConflict;
+    if (!conflict) return;
+    setExternalConflict(null);
+    try {
+      const updated = await window.suiji.resolveExternalConflict(conflict.noteId, action);
+      if (action === "reload" && updated) {
+        markNoteLoaded(updated.id);
+        setNotes((current) => sortNotes([updated, ...current.filter((note) => note.id !== updated.id)]));
+        if (activeIdRef.current === updated.id) {
+          setTitle(updated.title);
+          setTagsDraft(updated.tags.join(", "));
+          setFolderDraft(updated.folder);
+          setEditorReloadNonce((nonce) => nonce + 1);
+          setEditorCharCount(countNonWhitespaceChars(getContentPlainText(updated.content)));
+          revisionRef.current = 0;
+          setSaveState("saved");
+        }
+        showToast(`已从外部文件重载「${updated.title || "未命名记录"}」`);
+      } else if (action === "overwrite") {
+        showToast(`已用随记内容覆盖外部文件「${conflict.noteTitle}」`);
+      }
+    } catch (error) {
+      showToast(`处理外部文件冲突失败：${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   async function handleUnlock() {
@@ -2623,7 +2858,7 @@ export default function App() {
       id: "image",
       label: "图片",
       hint: "选择本地图片",
-      run: () => imageInputRef.current?.click()
+      run: () => triggerInsertLocalImage()
     }
   ];
   slashCommandsRef.current = [
@@ -2874,6 +3109,7 @@ export default function App() {
                 notes={notes}
                 activeId={activeId}
                 allTags={allTags}
+                todayTasks={todayTasks}
                 onOpenNote={handleOpenNoteReader}
                 onOpenAll={handleWorkspaceOpenAll}
                 onOpenTag={handleWorkspaceOpenTag}
@@ -2895,6 +3131,7 @@ export default function App() {
                 onListSortChange={changeListSort}
                 onOpenNote={openNoteInReader}
                 onToggleTask={(task) => void handleToggleTask(task)}
+                onCreateDailyNote={(dateKey) => void openDailyNote(dateKey)}
                 onTogglePin={(id) => void handleTogglePin(id)}
                 onToggleFavorite={(id) => void handleToggleFavorite(id)}
                 onToggleArchive={(id) => void handleToggleArchive(id)}
@@ -2983,8 +3220,14 @@ export default function App() {
               onFocusEnd={focusEditorEnd}
               onFocus={() => editor?.commands.focus()}
               onImageChosen={(file) => void handleInsertImage(file)}
+              onImagesChosen={(files) => void handleInsertImage(files)}
               onEditLink={handleLink}
               onOpenFormat={() => setFormatPopoverOpen(true)}
+              onReplaceImage={(pos) => triggerInsertLocalImage(pos)}
+              onEditImageUrl={(pos, currentSrc) => setImageUrlDialog({ mode: "edit", pos, draft: currentSrc })}
+              onSetNoteCoverFromImage={(assetName) => activeNote && void handleSetCover(activeNote.id, assetName)}
+              onSaveImageAs={(src, alt) => void handleSaveImageAs(src, alt)}
+              onRevealImageAsset={(src) => void handleRevealImageAsset(src)}
               onPromoteToSubpage={(range) => void promoteRangeToSubpage(range.from, range.to)}
             />
           </div>
@@ -3049,7 +3292,8 @@ export default function App() {
             customColorInputRef={customColorInputRef}
             onFontPreset={(id) => void applyFontPreset(id)}
             onInsertCollapsibleBlock={insertCollapsibleBlock}
-            onInsertImageUrl={() => setImageUrlDialog({ draft: "" })}
+            onInsertImage={() => triggerInsertLocalImage()}
+            onInsertImageUrl={() => setImageUrlDialog({ mode: "insert", draft: "" })}
             onInsertMathBlock={insertMathBlock}
             onEditLink={handleLink}
             tableToolbarVisible={tableToolbarVisible}
@@ -3072,16 +3316,33 @@ export default function App() {
 
       {imageUrlDialog ? (
         <PromptDialog
-          title="插入网络图片"
-          description="粘贴图片链接（https://…），图片会以原地址插入。"
+          title={imageUrlDialog.mode === "edit" ? "更换图片链接" : "插入网络图片"}
+          description="粘贴图片链接（https://…），图片会以原地址显示。"
           value={imageUrlDialog.draft}
-          confirmLabel="插入"
-          onChange={(value) => setImageUrlDialog({ draft: value })}
+          confirmLabel={imageUrlDialog.mode === "edit" ? "更新" : "插入"}
+          onChange={(value) =>
+            setImageUrlDialog((current) => (current ? { ...current, draft: value } : current))
+          }
           onConfirm={() => {
-            const url = imageUrlDialog.draft.trim();
+            const currentDialog = imageUrlDialog;
+            const url = currentDialog.draft.trim();
             setImageUrlDialog(null);
             if (!url || !editor) return;
-            editor.chain().focus().setImage({ src: normalizeLinkUrl(url) }).run();
+            const normalizedUrl = normalizeLinkUrl(url);
+            if (currentDialog.mode === "edit") {
+              editor
+                .chain()
+                .focus()
+                .command(({ tr, state }) => {
+                  const target = state.doc.nodeAt(currentDialog.pos);
+                  if (!target || target.type.name !== "image") return false;
+                  tr.setNodeMarkup(currentDialog.pos, undefined, { ...target.attrs, src: normalizedUrl });
+                  return true;
+                })
+                .run();
+            } else {
+              editor.chain().focus().setImage({ src: normalizedUrl }).run();
+            }
             markDirty();
           }}
           onClose={() => setImageUrlDialog(null)}
@@ -3126,6 +3387,10 @@ export default function App() {
             hotkeyStatus={hotkeyStatus}
             onHotkeyRecord={(event) => void handleHotkeyRecord(event)}
             onHotkeyFocus={() => setHotkeyStatus("按下新的快捷键组合")}
+            quickNewHotkeyDraft={quickNewHotkeyDraft}
+            quickNewHotkeyStatus={quickNewHotkeyStatus}
+            onQuickNewHotkeyRecord={(event) => void handleQuickNewHotkeyRecord(event)}
+            onQuickNewHotkeyFocus={() => setQuickNewHotkeyStatus("按下新的快捷键组合")}
             onSettingsChange={(updater) => setSettings((current) => (current ? updater(current) : current))}
             currentPrivacyPinDraft={currentPrivacyPinDraft}
             onCurrentPrivacyPinChange={setCurrentPrivacyPinDraft}
@@ -3142,6 +3407,8 @@ export default function App() {
             dataActionStatus={dataActionStatus}
             storageStats={storageStats}
             onCleanupOrphanAssets={() => void handleCleanupOrphanAssets()}
+            onExportSettings={() => void handleExportSettings()}
+            onImportSettings={() => void handleImportSettings()}
             onBackupAll={() => void handleBackupAllNotes()}
             onEncryptedBackup={() => void handleEncryptedBackupAllNotes()}
             onRestoreBackup={() => void handleRestoreNotesBackup()}
@@ -3176,6 +3443,7 @@ export default function App() {
         <BlockRefPicker
           notes={notes}
           activeNoteId={activeId}
+          onLoadNote={(id) => window.suiji.readNote(id)}
           onPick={insertBlockRef}
           onClose={() => setBlockRefPicker(null)}
         />
@@ -3201,6 +3469,36 @@ export default function App() {
             onClose={() => setAboutOpen(false)}
           />
         </Suspense>
+      ) : null}
+      {externalConflict ? (
+        <div className="toast-bar is-conflict" role="alert">
+          <span className="toast-message">
+            外部文件「{externalConflict.noteTitle || "未命名记录"}」已被其他程序修改，已暂停自动回写
+          </span>
+          <div className="toast-actions">
+            <button
+              type="button"
+              className="toast-undo"
+              onClick={() => void handleResolveExternalConflict("reload")}
+            >
+              重载外部文件
+            </button>
+            <button
+              type="button"
+              className="toast-undo is-danger"
+              onClick={() => void handleResolveExternalConflict("overwrite")}
+            >
+              覆盖外部文件
+            </button>
+            <button
+              type="button"
+              className="toast-undo is-secondary"
+              onClick={() => setExternalConflict(null)}
+            >
+              忽略
+            </button>
+          </div>
+        </div>
       ) : null}
       {toast ? (
         <div className="toast-bar" role="status">

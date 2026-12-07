@@ -178,6 +178,28 @@ function TaskItemDueView({ node, updateAttributes }: NodeViewProps) {
             <button type="button" onClick={() => applyRemind(tomorrowNine())}>
               明天 9:00
             </button>
+            <input
+              type="datetime-local"
+              value={(() => {
+                if (!remindAt) return "";
+                const parsed = new Date(remindAt);
+                if (Number.isNaN(parsed.getTime())) return "";
+                const pad = (n: number) => String(n).padStart(2, "0");
+                return `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())}T${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`;
+              })()}
+              onChange={(event) => {
+                const raw = event.target.value;
+                if (!raw) {
+                  applyRemind(null);
+                  return;
+                }
+                const parsed = new Date(raw);
+                if (!Number.isNaN(parsed.getTime())) {
+                  applyRemind(parsed.toISOString());
+                }
+              }}
+              aria-label="自定义提醒时间"
+            />
             {remindAt ? (
               <button type="button" className="task-due-clear" onClick={() => applyRemind(null)}>
                 清除提醒

@@ -5,6 +5,7 @@ import { NodeViewContent, NodeViewWrapper, ReactNodeViewRenderer } from "@tiptap
 const PreViewContent = NodeViewContent<"pre">;
 import type { NodeViewProps } from "@tiptap/react";
 import { Check, ChevronDown, ChevronRight, Copy } from "lucide-react";
+import { ensureCodeHighlightLanguagesLoaded, isCodeHighlightLoaded } from "./code-highlight-core";
 
 export const CODE_COLLAPSE_LINE_LIMIT = 20;
 
@@ -52,15 +53,16 @@ function dedentMermaid(source: string) {
 }
 
 function MermaidPreview({ source }: { source: string }) {
-  const [svg, setSvg] = useState("");
-  const [error, setError] = useState("");
+  const [renderResult, setRenderResult] = useState<{ source: string; svg: string; error: string }>({
+    source: "",
+    svg: "",
+    error: ""
+  });
   const reactId = useId();
+  const trimmed = dedentMermaid(source);
 
   useEffect(() => {
-    const trimmed = dedentMermaid(source);
     if (!trimmed) {
-      setSvg("");
-      setError("");
       return;
     }
     let cancelled = false;
@@ -73,13 +75,15 @@ function MermaidPreview({ source }: { source: string }) {
         mermaidRenderSeq += 1;
         const { svg: rendered } = await mermaid.render(`suiji-mmd-${reactId.replace(/[^a-zA-Z0-9]/g, "")}-${mermaidRenderSeq}`, trimmed);
         if (!cancelled) {
-          setSvg(rendered);
-          setError("");
+          setRenderResult({ source: trimmed, svg: rendered, error: "" });
         }
       } catch (renderError) {
         if (!cancelled) {
-          setSvg("");
-          setError(renderError instanceof Error ? renderError.message : String(renderError));
+          setRenderResult({
+            source: trimmed,
+            svg: "",
+            error: renderError instanceof Error ? renderError.message : String(renderError)
+          });
         }
       }
     }, 400);
@@ -87,9 +91,12 @@ function MermaidPreview({ source }: { source: string }) {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [source, reactId]);
+  }, [trimmed, reactId]);
 
-  if (!source.trim()) return null;
+  if (!trimmed) return null;
+  const activeResult = renderResult.source === trimmed ? renderResult : null;
+  const svg = activeResult?.svg ?? "";
+  const error = activeResult?.error ?? "";
   return (
     <div className="mermaid-preview" contentEditable={false} aria-label="Mermaid 图表预览">
       {svg ? <div dangerouslySetInnerHTML={{ __html: svg }} /> : null}
@@ -104,7 +111,7 @@ function stopButtonEvent(event: React.MouseEvent) {
   event.stopPropagation();
 }
 
-function CodeBlockView({ node, getPos, updateAttributes }: NodeViewProps) {
+function CodeBlockView({ node, getPos, updateAttributes, editor }: NodeViewProps) {
   const [copied, setCopied] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const languageWrapRef = useRef<HTMLDivElement | null>(null);
@@ -113,6 +120,27 @@ function CodeBlockView({ node, getPos, updateAttributes }: NodeViewProps) {
   const [collapsed, setCollapsed] = useState(() => lineCount > CODE_COLLAPSE_LINE_LIMIT);
   const language = typeof node.attrs.language === "string" ? node.attrs.language : "";
   const currentLabel = CODE_LANGUAGES.find(([value]) => value === language)?.[1] ?? "自动";
+
+  useEffect(() => {
+    if (language === "mermaid" || isCodeHighlightLoaded()) return;
+    let cancelled = false;
+    void ensureCodeHighlightLanguagesLoaded().then((justLoaded) => {
+      if (cancelled || !justLoaded || typeof getPos !== "function") return;
+      const pos = getPos();
+      if (typeof pos !== "number") return;
+      const currentNode = editor.state.doc.nodeAt(pos);
+      if (!currentNode || currentNode.type.name !== node.type.name) return;
+      editor.view.dispatch(
+        editor.state.tr
+          .setNodeMarkup(pos, undefined, { ...currentNode.attrs })
+          .setMeta("addToHistory", false)
+          .setMeta("suijiHighlightRefresh", true)
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [editor, getPos, language, node.type.name]);
 
   useEffect(() => {
     const onExpand = (event: Event) => {

@@ -18,7 +18,7 @@ import xml from "highlight.js/lib/languages/xml";
 import yaml from "highlight.js/lib/languages/yaml";
 import { createLowlight } from "lowlight";
 
-export const lowlight = createLowlight({
+export const CODE_HIGHLIGHT_LANGUAGES = {
   bash,
   c,
   cpp,
@@ -37,4 +37,6 @@ export const lowlight = createLowlight({
   typescript,
   xml,
   yaml
-});
+};
+
+export const lowlight = createLowlight(CODE_HIGHLIGHT_LANGUAGES);

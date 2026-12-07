@@ -69,6 +69,7 @@ const NOTE_EXPORTS: Array<{ format: ExportFormat; label: string }> = [
 ];
 
 const BATCH_EXPORTS: Array<{ format: BatchExportFormat; label: string }> = [
+  { format: "pdf", label: "批量导出 PDF" },
   { format: "md", label: "批量导出 Markdown" },
   { format: "html", label: "批量导出 HTML" },
   { format: "txt", label: "批量导出 TXT" },

@@ -49,6 +49,9 @@ export type AppSettings = {
   lineHeight: number;
   trashRetentionDays: number;
   autoCheckUpdates: boolean;
+  updateProxyEnabled: boolean;
+  quickNewHotkey: string;
+  customUpdateProxy: string;
 };
 
 export type SettingsUpdatePayload = {
@@ -71,6 +74,9 @@ export type SettingsUpdatePayload = {
   lineHeight: number;
   trashRetentionDays: number;
   autoCheckUpdates: boolean;
+  updateProxyEnabled: boolean;
+  quickNewHotkey: string;
+  customUpdateProxy: string;
   currentPrivacyPin?: string;
   privacyPin?: string;
   clearPrivacyPin?: boolean;
@@ -89,7 +95,13 @@ export type EncryptedExportImportOptions = {
   currentPrivacyPin?: string;
 };
 
-export type BatchExportFormat = "html" | "json" | "txt" | "md";
+export type BatchExportFormat = "html" | "json" | "txt" | "md" | "pdf";
+
+export type ExternalFileConflict = {
+  noteId: string;
+  noteTitle: string;
+  filePath: string;
+};
 
 export type BatchExportRequest = {
   format: BatchExportFormat;

@@ -192,7 +192,13 @@ function renderBlockHtml(node: JsonNode): string {
       if (!src) return "";
       const alt = escapeHtmlAttribute(typeof node.attrs?.alt === "string" ? node.attrs.alt : "");
       const width = typeof node.attrs?.width === "number" ? ` width="${node.attrs.width}"` : "";
-      return `<img src="${escapeHtmlAttribute(src)}" alt="${alt}"${width}>`;
+      const rawAlign = node.attrs?.align;
+      const align = rawAlign === "center" || rawAlign === "right" ? rawAlign : "left";
+      const caption = typeof node.attrs?.caption === "string" ? node.attrs.caption.trim() : "";
+      const imgTag = `<img src="${escapeHtmlAttribute(src)}" alt="${alt}"${width}>`;
+      if (!caption && align === "left") return imgTag;
+      const captionHtml = caption ? `<figcaption>${escapeHtml(caption)}</figcaption>` : "";
+      return `<figure class="image-figure is-align-${align}">${imgTag}${captionHtml}</figure>`;
     }
     case "table":
       return renderTableHtml(node);
@@ -236,7 +242,8 @@ function formatExportDate(value: string) {
 /** 导出前把附件引用内嵌回 data URI，保证导出的 HTML/PDF 自包含 */
 export async function inlineAssetImages(
   content: NoteRecord["content"],
-  attachmentsDir: string
+  attachmentsDir: string,
+  assetCache = new Map<string, string>()
 ): Promise<NoteRecord["content"]> {
   const raw = JSON.stringify(content);
   if (!raw.includes(ASSET_URL_PREFIX)) return content;
@@ -246,13 +253,20 @@ export async function inlineAssetImages(
       const src = typeof node.attrs?.src === "string" ? node.attrs.src : "";
       if (src.startsWith(ASSET_URL_PREFIX)) {
         const fileName = path.basename(decodeURIComponent(src.slice(ASSET_URL_PREFIX.length)));
-        const ext = path.extname(fileName).slice(1).toLowerCase() || "png";
-        const mime = ext === "svg" ? "image/svg+xml" : ext === "jpg" ? "image/jpeg" : `image/${ext}`;
-        try {
-          const buffer = await fsPromises.readFile(path.join(attachmentsDir, fileName));
-          if (node.attrs) node.attrs.src = `data:${mime};base64,${buffer.toString("base64")}`;
-        } catch {
-          // 附件丢失时保留原引用，导出照常进行
+        const cached = assetCache.get(fileName);
+        if (cached) {
+          if (node.attrs) node.attrs.src = cached;
+        } else {
+          const ext = path.extname(fileName).slice(1).toLowerCase() || "png";
+          const mime = ext === "svg" ? "image/svg+xml" : ext === "jpg" ? "image/jpeg" : `image/${ext}`;
+          try {
+            const buffer = await fsPromises.readFile(path.join(attachmentsDir, fileName));
+            const dataUri = `data:${mime};base64,${buffer.toString("base64")}`;
+            assetCache.set(fileName, dataUri);
+            if (node.attrs) node.attrs.src = dataUri;
+          } catch {
+            // 附件丢失时保留原引用，导出照常进行
+          }
         }
       }
     }
@@ -427,6 +441,49 @@ export function buildHtmlExport(note: NoteRecord) {
       margin: 18px auto;
       border-radius: 8px;
       border: 1px solid var(--line);
+    }
+
+    .image-figure {
+      margin: 18px 0;
+    }
+
+    .image-figure img {
+      margin-top: 0;
+      margin-bottom: 0;
+    }
+
+    .image-figure.is-align-left {
+      text-align: left;
+    }
+
+    .image-figure.is-align-left img {
+      margin-left: 0;
+      margin-right: auto;
+    }
+
+    .image-figure.is-align-center {
+      text-align: center;
+    }
+
+    .image-figure.is-align-center img {
+      margin-left: auto;
+      margin-right: auto;
+    }
+
+    .image-figure.is-align-right {
+      text-align: right;
+    }
+
+    .image-figure.is-align-right img {
+      margin-left: auto;
+      margin-right: 0;
+    }
+
+    .image-figure figcaption {
+      margin-top: 6px;
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.5;
     }
 
     blockquote {
